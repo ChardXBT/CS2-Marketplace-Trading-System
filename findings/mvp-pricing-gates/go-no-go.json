@@ -1,0 +1,43 @@
+{
+  "schema": "mvp-pricing-go-no-go/v1",
+  "decision": "conditional-go-fixture-only",
+  "minimum_slice": [
+    "base-price",
+    "canonical-item-identity",
+    "fees",
+    "human-review",
+    "liquidity",
+    "provenance",
+    "rollback",
+    "sticker-aware-unknown-state"
+  ],
+  "missing_gates": [],
+  "blocking_gates": [],
+  "disabled_until_evidence": [
+    "automatic-live-trading",
+    "dynamic-fees",
+    "public-listing"
+  ],
+  "upstream_issues": [
+    "cs2-trading-site#94",
+    "cs2-trading-site#95",
+    "csgo-price-checker#17",
+    "market-intel#216"
+  ],
+  "go_no_go_checklist": [
+    "base-price: ready",
+    "canonical-item-identity: ready",
+    "fees: ready",
+    "human-review: ready",
+    "liquidity: ready",
+    "provenance: ready",
+    "rollback: ready",
+    "sticker-aware-unknown-state: ready"
+  ],
+  "non_goals": [
+    "deployment",
+    "live orders",
+    "live pricing changes"
+  ],
+  "note": "Consumes upstream research issue evidence without duplicating it; conditional go is fixture-only and not launch authorization."
+}
