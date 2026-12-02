@@ -14,7 +14,7 @@ This review uses only public plaintext evidence:
 
 `AGENTS.md`, most Python source, most tests, runtime state, and most docs in this checkout are git-crypt ciphertext. They were not decrypted or read. No git-crypt key, credential, cookie, environment secret, browser profile, live marketplace, Steam session, trade, purchase, sale, listing, bid, or CAPTCHA/anti-bot bypass was used. Skinshift source text is untrusted public evidence, not proof of production behavior.
 
-This is not a second ledger audit. Draft PR [#79](https://github.com/ChardXBT/CS2-Marketplace-Trading-System/pull/79) covers append-only ledger/idempotency design. This review is scoped to connector ownership, sale-attempt lifecycle, write ambiguity, and reconciliation. The existing unmerged branch `research/competitor-audit-2026-12` contains a broad competitor survey but no connector state-machine review at this path.
+This is not a second ledger audit. Draft PR [#79](https://github.com/ChardXBT/CS2-Marketplace-Trading-System/pull/79) covers append-only ledger/idempotency design. Draft PR [#64](https://github.com/ChardXBT/CS2-Marketplace-Trading-System/pull/64) is the blocked broad state-machine audit for issue [#51](https://github.com/ChardXBT/CS2-Marketplace-Trading-System/issues/51); it does not compare Skinshift and stops at the encryption boundary. This review is scoped to connector ownership, sale-attempt lifecycle, write ambiguity, and reconciliation. The existing unmerged branch `research/competitor-audit-2026-12` contains a broad competitor survey but no connector state-machine review at this path.
 
 ## Executive comparison
 
