@@ -10,20 +10,20 @@ The repository's tracked bid inputs (`data/active_bid_prices.json`, `.csv`, and 
 
 The sheet has five watch-only rows:
 
-1. Katowice 2015 holo/foil venue spreads — measure completed comps only.
-2. Katowice 2015 exact gold souvenir sets — observe first; only aggregate/exact historical examples are available.
-3. Katowice 2015 paper premium outliers — observe first; sparse completed evidence exists but exact position/scratch/placement identity is missing.
+1. Katowice 2015 holo/foil venue spreads — measure completed comps only. The identity cell now enumerates all 33 exact market hash names (16 team holo rows, 16 team foil rows, and ESL One foil) rather than using a placeholder.
+2. Katowice 2015 exact gold souvenir sets — observe first; 13 historical applied examples exist, but they are not counted as exact comps because pattern, full sticker-position, scratch and custom-placement evidence is incomplete.
+3. Katowice 2015 paper premium outliers — observe first; the 20-sale Katowice 2015 non-souvenir aggregate is evidence of a broad premium, but it is not an exact-composition comp set.
 4. Four identical Miami Tier6 holo crafts — watch-only with insufficient comps.
 5. Standalone unapplied Katowice 2015 gold stickers — no-go because schema evidence contradicts the premise; gold is souvenir-only.
 
-Each row carries exact candidate identity, research source, completed-comp count, fee assumptions, no-instant-settlement assumption, concentration cap, partial actionability, no-go gates, and evidence dependencies. Missing inputs remain blank in the CSV rather than being filled by inference.
+Each row carries exact candidate identity, research source, exact completed-comp count, supporting evidence counts and exactness gaps, fee assumptions, no-instant-settlement assumption, concentration-gate status, partial actionability, no-go gates, and evidence dependencies. Because neither broad aggregates nor incomplete historical examples are exact completed comps, every exact completed-comp count is zero. Missing inputs remain blank in the CSV rather than being filled by inference.
 
 ## Gates
 
-No candidate is actionable without exact identity resolution, dated completed comps, current venue fee/settlement verification, and concentration data. Any live order, config edit, broadened identity match or ambiguous craft identity is a no-go. Steam is modeled at the combined 15% game+transaction fee as a conservative assumption; CSFloat/BUFF fee cells are empty because current primary-source verification was not available inside this repo's offline inputs.
+No candidate is actionable without exact identity resolution, dated completed comps, current venue fee/settlement verification, concentration data, and owner-approved concentration limits. Numeric concentration caps are intentionally blank owner inputs, not agent-invented thresholds. Any live order, config edit, broadened identity match or ambiguous craft identity is a no-go. Steam is modeled at the combined 15% game+transaction fee as a conservative assumption; CSFloat/BUFF fee cells are empty because current primary-source verification was not available inside this repo's offline inputs.
 
 ## Falsifiable next experiment
 
 Provide the redacted active-bid export and run the generator again. If no exact normalized identity intersects the review rows, all rows must remain watch-only; the correct outcome is no expansion, not fuzzy matching.
 
-Validation: strict fixture parsing rejects duplicate JSON keys, wrong schemas, missing exact identities and invalid fees. JSON and CSV outputs are atomically written. Exact test counts and inherited encrypted-fixture errors are recorded in the issue report.
+Validation: strict fixture parsing rejects duplicate JSON keys, wrong schemas, placeholders in exact identities, missing exact identities, duplicate candidates, invalid fees/counts/states/timestamps, malformed concentration gates and huge input files. JSON and CSV outputs are atomically written. Exact test counts and inherited encrypted-fixture errors are recorded in the issue report.
