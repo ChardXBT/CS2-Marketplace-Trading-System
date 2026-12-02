@@ -1,0 +1,111 @@
+{
+  "schema": "collector-candidate-review/v1",
+  "generated_at": "2026-11-29T00:55:00Z",
+  "tracked_bid_system": {
+    "status": "unavailable-gitcrypt",
+    "evidence_dependency": "owner-provided redacted active bid export with market_hash_name, float, pattern, phase, quantity and current bid; committed data/active_bid_prices files are git-crypt encrypted in this environment"
+  },
+  "candidates": [
+    {
+      "candidate": "katowice-2015-holo-foil-spreads",
+      "exact_candidate_identity": "unapplied exactly one of: Sticker | 3DMAX (Holo) | Katowice 2015; Sticker | 3DMAX (Foil) | Katowice 2015; Sticker | Cloud9 G2A (Holo) | Katowice 2015; Sticker | Cloud9 G2A (Foil) | Katowice 2015; Sticker | Counter Logic Gaming (Holo) | Katowice 2015; Sticker | Counter Logic Gaming (Foil) | Katowice 2015; Sticker | Flipsid3 Tactics (Holo) | Katowice 2015; Sticker | Flipsid3 Tactics (Foil) | Katowice 2015; Sticker | Keyd Stars (Holo) | Katowice 2015; Sticker | Keyd Stars (Foil) | Katowice 2015; Sticker | LGB eSports (Holo) | Katowice 2015; Sticker | LGB eSports (Foil) | Katowice 2015; Sticker | Titan (Holo) | Katowice 2015; Sticker | Titan (Foil) | Katowice 2015; Sticker | Vox Eminor (Holo) | Katowice 2015; Sticker | Vox Eminor (Foil) | Katowice 2015; Sticker | Fnatic (Holo) | Katowice 2015; Sticker | Fnatic (Foil) | Katowice 2015; Sticker | HellRaisers (Holo) | Katowice 2015; Sticker | HellRaisers (Foil) | Katowice 2015; Sticker | Natus Vincere (Holo) | Katowice 2015; Sticker | Natus Vincere (Foil) | Katowice 2015; Sticker | Ninjas in Pyjamas (Holo) | Katowice 2015; Sticker | Ninjas in Pyjamas (Foil) | Katowice 2015; Sticker | PENTA Sports (Holo) | Katowice 2015; Sticker | PENTA Sports (Foil) | Katowice 2015; Sticker | Team EnVyUs (Holo) | Katowice 2015; Sticker | Team EnVyUs (Foil) | Katowice 2015; Sticker | TSM Kinguin (Holo) | Katowice 2015; Sticker | TSM Kinguin (Foil) | Katowice 2015; Sticker | Virtus.pro (Holo) | Katowice 2015; Sticker | Virtus.pro (Foil) | Katowice 2015; Sticker | ESL One (Foil) | Katowice 2015",
+      "research_source": "market-intel PR #254 / docs/research/KATOWICE_2015_VARIANT_ATLAS.md",
+      "completed_comp_count": 0,
+      "partial_actionability": "measure-comps-only",
+      "fee_assumptions": {
+        "steam_percent": 15,
+        "csfloat_percent": null,
+        "buff_percent": null
+      },
+      "concentration_gate": {
+        "max_candidate_share_percent": null,
+        "max_event_share_percent": null,
+        "status": "owner-input-required",
+        "evidence_dependency": "owner-approved concentration limits and current redacted exposure inventory; numeric caps are intentionally blank rather than invented"
+      },
+      "evidence_counts": {}
+    },
+    {
+      "candidate": "katowice-2015-gold-souvenir-exact-sets",
+      "exact_candidate_identity": "souvenir skin + exact Katowice 2015 gold team/ESL sticker set + weapon/finish/wear/float/pattern",
+      "research_source": "market-intel PR #254 exact applied examples",
+      "completed_comp_count": 0,
+      "partial_actionability": "observe-first",
+      "fee_assumptions": {
+        "steam_percent": 15,
+        "csfloat_percent": null,
+        "buff_percent": null
+      },
+      "concentration_gate": {
+        "max_candidate_share_percent": null,
+        "max_event_share_percent": null,
+        "status": "owner-input-required",
+        "evidence_dependency": "owner-approved concentration limits and current redacted exposure inventory; numeric caps are intentionally blank rather than invented"
+      },
+      "evidence_counts": {
+        "historical_applied_example_count": 13,
+        "exactness_gap": "examples identify item, wear, float, sale/resale times and sticker names, but do not establish pattern, full sticker positions, scratch or custom placement"
+      }
+    },
+    {
+      "candidate": "katowice-2015-paper-premium-outliers",
+      "exact_candidate_identity": "plain skin with exact applied Katowice 2015 paper sticker composition; weapon/finish/wear/float/pattern required",
+      "research_source": "market-intel committed rival-resellers/sticker-premiums evidence",
+      "completed_comp_count": 0,
+      "partial_actionability": "observe-first",
+      "fee_assumptions": {
+        "steam_percent": 15,
+        "csfloat_percent": null,
+        "buff_percent": null
+      },
+      "concentration_gate": {
+        "max_candidate_share_percent": null,
+        "max_event_share_percent": null,
+        "status": "owner-input-required",
+        "evidence_dependency": "owner-approved concentration limits and current redacted exposure inventory; numeric caps are intentionally blank rather than invented"
+      },
+      "evidence_counts": {
+        "aggregate_katowice2015_non_souvenir_sale_count": 20,
+        "exactness_gap": "aggregate sales do not establish exact sticker composition, positions, scratch or custom placement"
+      }
+    },
+    {
+      "candidate": "miami-tier6-four-identical",
+      "exact_candidate_identity": "weapon skin with exactly four Miami Tier6 (Holo) stickers, exact positions/scratch/custom placement required",
+      "research_source": "market-intel PR #255 / docs/research/MIAMI_HOLO_CRAFT_COMPARISON.md",
+      "completed_comp_count": 0,
+      "partial_actionability": "watch-only-insufficient-comps",
+      "fee_assumptions": {
+        "steam_percent": 15,
+        "csfloat_percent": null,
+        "buff_percent": null
+      },
+      "concentration_gate": {
+        "max_candidate_share_percent": null,
+        "max_event_share_percent": null,
+        "status": "owner-input-required",
+        "evidence_dependency": "owner-approved concentration limits and current redacted exposure inventory; numeric caps are intentionally blank rather than invented"
+      },
+      "evidence_counts": {}
+    },
+    {
+      "candidate": "gold-standalone-market",
+      "exact_candidate_identity": "standalone unapplied Katowice 2015 gold team sticker",
+      "research_source": "market-intel PR #254 schema verification",
+      "completed_comp_count": 0,
+      "partial_actionability": "no-go",
+      "fee_assumptions": {
+        "steam_percent": 15,
+        "csfloat_percent": null,
+        "buff_percent": null
+      },
+      "concentration_gate": {
+        "max_candidate_share_percent": null,
+        "max_event_share_percent": null,
+        "status": "owner-input-required",
+        "evidence_dependency": "owner-approved concentration limits and current redacted exposure inventory; numeric caps are intentionally blank rather than invented"
+      },
+      "evidence_counts": {}
+    }
+  ]
+}
