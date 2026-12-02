@@ -23,6 +23,11 @@ requirements.txt !filter !diff
 /README.md !filter !diff
 docs/images/** !filter !diff
 
+# Public, strategy-free competitor-audit design notes. These files contain
+# public-source comparisons and synthetic test matrices only; they must remain
+# reviewable on GitHub.
+/docs/competitor-audit/** !filter !diff
+
 # Public, strategy-free bid-sync receipt compatibility contract and tests.
 # These files contain anonymous fixtures and metadata-only schemas; they must
 # remain reviewable on GitHub.
