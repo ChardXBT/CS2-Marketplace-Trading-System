@@ -1,0 +1,22 @@
+{
+  "schema_version": "connector-state-machine-fixtures/1",
+  "complete_absent": {
+    "complete": true,
+    "coverage_started_at": "2026-01-02T00:00:00Z",
+    "coverage_completed_at": "2026-01-02T00:10:00Z",
+    "observed_external_listing_ids": []
+  },
+  "incomplete_absent": {
+    "complete": false,
+    "coverage_started_at": "2026-01-02T00:00:00Z",
+    "coverage_completed_at": "2026-01-02T00:05:00Z",
+    "observed_external_listing_ids": []
+  },
+  "clock_skewed": {
+    "complete": true,
+    "coverage_started_at": "2026-01-02T00:00:00Z",
+    "coverage_completed_at": "2026-01-02T00:01:00Z",
+    "observed_external_listing_ids": []
+  },
+  "row_updated_after_skewed_coverage": "2026-01-02T00:02:00Z"
+}
