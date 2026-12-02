@@ -285,6 +285,73 @@ class SyntheticLedgerTests(unittest.TestCase):
         self.assertEqual([result["status"] for result in results].count("exact_duplicate"), worker_count - 1)
         self.assertEqual(self.scalar("SELECT COUNT(*) FROM operation_intent"), 1)
 
+    def test_timeout_after_dispatch_is_ambiguous_and_never_automatically_retried(self):
+        payload = self.payload()
+        calls = []
+
+        def timeout_dispatch(_key, _payload):
+            calls.append(1)
+            raise TimeoutError("synthetic timeout")
+
+        first = execute_operation(self.conn, payload, timeout_dispatch, NOW)
+        self.assertEqual(first["status"], "ambiguous")
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(self.scalar("SELECT COUNT(*) FROM ledger_entry"), 0)
+
+        retried = execute_operation(self.conn, payload, timeout_dispatch, NOW)
+        self.assertEqual(retried["status"], "blocked_ambiguous")
+        self.assertEqual(len(calls), 1)
+
+        evidence = self.response(payload)
+        evidence["idempotency_key"] = first["idempotency_key"]
+        recovered = recover_operation(self.conn, first["idempotency_key"], evidence, NOW)
+        self.assertEqual(recovered["status"], "confirmed_from_external_evidence")
+        self.assertEqual(self.scalar("SELECT COUNT(*) FROM ledger_entry"), 1)
+
+    def test_empty_none_control_unicode_and_currency_identity_edges(self):
+        with self.assertRaises(LedgerValidationError) as caught:
+            validate_operation_payload(self.payload(subject_id=""))
+        self.assertEqual(caught.exception.code, "empty_value")
+        with self.assertRaises(LedgerValidationError) as caught:
+            validate_operation_payload(self.payload(subject_id=None))
+        self.assertEqual(caught.exception.code, "invalid_type")
+        with self.assertRaises(LedgerValidationError) as caught:
+            validate_operation_payload(self.payload(subject_id="bad\x00subject"))
+        self.assertEqual(caught.exception.code, "invalid_text")
+        with self.assertRaises(LedgerValidationError) as caught:
+            validate_operation_payload(self.payload(currency="EUR"))
+        self.assertEqual(caught.exception.code, "invalid_currency")
+
+        unicode_payload = self.payload(subject_id="synthetic-subject-é-☃")
+        normalized = validate_operation_payload(unicode_payload)
+        self.assertEqual(normalized["subject_id"], "synthetic-subject-é-☃")
+
+    def test_external_evidence_must_be_bound_to_the_same_key_before_recovery(self):
+        payload = self.payload()
+        with self.assertRaises(SimulatedCrash):
+            execute_operation(
+                self.conn,
+                payload,
+                self.dispatcher(payload),
+                NOW,
+                crash_after_dispatch=True,
+            )
+        key = self.scalar("SELECT idempotency_key FROM operation_intent")
+        wrong_evidence = self.response(payload)
+        wrong_evidence["idempotency_key"] = "sl1:wrong-scope"
+        self.assertEqual(recover_operation(self.conn, key, wrong_evidence, NOW)["status"], "blocked_ambiguous")
+        self.assertEqual(self.scalar("SELECT COUNT(*) FROM ledger_entry"), 0)
+
+    def test_signed_63bit_boundary_amounts_can_be_inserted_without_float_math(self):
+        sale = self.payload(operation_type="sale_proceeds", amount_cents=MAX_AMOUNT_CENTS, evidence_digest="f" * 64)
+        purchase = self.payload(operation_type="purchase_cost", amount_cents=-MAX_AMOUNT_CENTS, evidence_digest="1" * 64)
+        sale_result = execute_operation(self.conn, sale, self.dispatcher(sale), NOW)
+        purchase_result = execute_operation(self.conn, purchase, self.dispatcher(purchase), NOW)
+        self.assertEqual(sale_result["status"], "confirmed")
+        self.assertEqual(purchase_result["status"], "confirmed")
+        self.assertEqual(self.scalar("SELECT SUM(amount_cents) FROM ledger_entry"), 0)
+        self.assertEqual(self.scalar("SELECT COUNT(*) FROM ledger_entry"), 2)
+
     def test_redacted_public_snapshot_omits_fixture_identities_amounts_and_evidence(self):
         import_fixture(self.conn, fixture_document(), NOW)
         snapshot = public_snapshot(self.conn)
