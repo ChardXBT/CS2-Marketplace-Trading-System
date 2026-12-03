@@ -1,0 +1,37 @@
+{
+  "schema_version": "connector-state-machine-fixtures/1",
+  "required_cases": [
+    {
+      "name": "marketplace_cannot_claim_local_send",
+      "current": "LISTED",
+      "candidate": "ITEM_SENT",
+      "source": "MarketplaceObservation",
+      "expected_classification": "Ignored",
+      "expected_state": "LISTED"
+    },
+    {
+      "name": "own_send_can_mark_sent",
+      "current": "LISTED",
+      "candidate": "ITEM_SENT",
+      "source": "AccountAction",
+      "expected_classification": "Advanced",
+      "expected_state": "ITEM_SENT"
+    },
+    {
+      "name": "backward_observation",
+      "current": "ESCROW",
+      "candidate": "LISTED",
+      "source": "MarketplaceObservation",
+      "expected_classification": "Ignored",
+      "expected_state": "ESCROW"
+    },
+    {
+      "name": "missed_step_recovery",
+      "current": "LISTED",
+      "candidate": "SOLD",
+      "source": "History",
+      "expected_classification": "Recovered",
+      "expected_state": "SOLD"
+    }
+  ]
+}
