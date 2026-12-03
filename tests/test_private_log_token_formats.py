@@ -26,6 +26,13 @@ def fine_grained_token() -> str:
     return f"github_pat_{'Aa1' * 8}_{'Zz9' * 20}"
 
 
+def stateless_installation_token() -> str:
+    header = f"eyJ{'Aa1-' * 6}"
+    payload = "Bb2_" * 90
+    signature = "Cc3-" * 22
+    return f"ghs_123456_{header}.{payload}.{signature}"
+
+
 class PrivateLogTokenFormatTests(unittest.TestCase):
     def test_classic_github_token_prefixes_are_redacted(self):
         for prefix in ("ghs", "gho", "ghp", "ghu", "ghr"):
@@ -40,6 +47,12 @@ class PrivateLogTokenFormatTests(unittest.TestCase):
 
     def test_fine_grained_github_token_format_is_redacted(self):
         token = fine_grained_token()
+        redacted = send_private_log.redact_secrets(f"before {token} after", {})
+        self.assertNotIn(token, redacted)
+        self.assertEqual(redacted, "before [REDACTED_GITHUB_TOKEN] after")
+
+    def test_stateless_installation_token_format_is_redacted(self):
+        token = stateless_installation_token()
         redacted = send_private_log.redact_secrets(f"before {token} after", {})
         self.assertNotIn(token, redacted)
         self.assertEqual(redacted, "before [REDACTED_GITHUB_TOKEN] after")
@@ -68,7 +81,8 @@ class PrivateLogTokenFormatTests(unittest.TestCase):
         short_classic = f"ghp_{'a' * 19}"
         short_fine_grained = f"github_pat_{'a' * 29}"
         text = (
-            f"{short_classic} {short_fine_grained} gho_ ghs_token\n"
+            f"{short_classic} {short_fine_grained} gho_ ghs_token "
+            "ghs_123456_not-a-jwt\n"
             "ordinary prose about ghp tokens and github_pat formats stays readable"
         )
         self.assertEqual(send_private_log.redact_secrets(text, {}), text)
@@ -111,11 +125,12 @@ class PrivateLogTokenFormatTests(unittest.TestCase):
         try:
             classic = classic_token("ghs")
             fine_grained = fine_grained_token()
+            stateless = stateless_installation_token()
             marketplace_key = "synthetic-marketplace-key-123"
             with tempfile.TemporaryDirectory() as tempdir:
                 log_path = Path(tempdir) / "private.log"
                 log_path.write_text(
-                    f"first {classic}\nsecond {fine_grained}\nkey {marketplace_key}\n",
+                    f"first {classic}\nsecond {fine_grained}\nstateless {stateless}\nkey {marketplace_key}\n",
                     encoding="utf-8",
                 )
                 webhook = f"http://127.0.0.1:{server.server_port}/api/webhooks/1/local-test"
@@ -144,8 +159,9 @@ class PrivateLogTokenFormatTests(unittest.TestCase):
         content = "".join(payload["content"] for payload in payloads)
         self.assertNotIn(classic, content)
         self.assertNotIn(fine_grained, content)
+        self.assertNotIn(stateless, content)
         self.assertNotIn(marketplace_key, content)
-        self.assertEqual(content.count("[REDACTED_GITHUB_TOKEN]"), 2)
+        self.assertEqual(content.count("[REDACTED_GITHUB_TOKEN]"), 3)
         self.assertIn("[REDACTED]", content)
 
 

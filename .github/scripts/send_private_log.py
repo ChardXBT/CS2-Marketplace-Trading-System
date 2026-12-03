@@ -12,7 +12,9 @@ import requests
 
 
 _GITHUB_TOKEN_PATTERN = re.compile(
-    r"github_pat_[A-Za-z0-9_]{30,}|(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}"
+    r"github_pat_[A-Za-z0-9_]{30,}"
+    r"|ghs_[0-9]+_eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+"
+    r"|(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}"
 )
 
 
