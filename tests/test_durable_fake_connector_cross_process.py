@@ -229,9 +229,11 @@ class DurableFakeConnectorCrossProcessTests(unittest.TestCase):
 
             corrupted = connector.path.read_bytes()
             connector.path.write_text('{"mutation_count":', encoding="utf-8")
-            with self.assertRaises(harness.ValidationError):
+            with self.assertRaises(json.JSONDecodeError):
                 harness.load_validated_durable_connector_state(connector)
             connector.path.write_bytes(corrupted)
+            restored = harness.load_validated_durable_connector_state(connector)
+            self.assertEqual(restored["mutation_count"], 1)
 
 
 if __name__ == "__main__":

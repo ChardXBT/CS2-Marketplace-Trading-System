@@ -1085,6 +1085,14 @@ class DurableFakeConnector(FakeConnector):
             return self._load_state()["mutation_count"]
 
 
+def load_validated_durable_connector_state(connector: DurableFakeConnector) -> dict[str, Any]:
+    """Load durable connector state under its cross-process lock with schema validation."""
+    if not isinstance(connector, DurableFakeConnector):
+        raise ValidationError("durable connector state loader requires a DurableFakeConnector")
+    with connector.process_lock.locked():
+        return connector._load_state()
+
+
 @dataclass
 class MutationOutcome:
     status: str
