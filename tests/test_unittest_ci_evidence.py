@@ -67,6 +67,12 @@ class UnittestCountParserTests(unittest.TestCase):
             extractor.parse_unittest_counts(summary(0)),
             {"run": 0, "failures": 0, "errors": 0, "skipped": 0},
         )
+        self.assertEqual(
+            extractor.parse_unittest_counts(summary(0, "NO TESTS RAN")),
+            {"run": 0, "failures": 0, "errors": 0, "skipped": 0},
+        )
+        with self.assertRaises(ValueError):
+            extractor.parse_unittest_counts(summary(1, "NO TESTS RAN"))
         with tempfile.TemporaryDirectory() as td:
             log = Path(td) / "unittest.log"
             log.write_text(summary(0), encoding="utf-8")

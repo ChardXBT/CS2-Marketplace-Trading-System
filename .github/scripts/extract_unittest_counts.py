@@ -12,7 +12,7 @@ from typing import TextIO
 
 SEPARATOR = "-" * 70
 RAN_RE = re.compile(r"^Ran (?P<run>0|[1-9]\d*) tests? in \d+\.\d{3}s$")
-STATUS_RE = re.compile(r"^(?P<status>OK|FAILED)(?: \((?P<details>.*)\))?$")
+STATUS_RE = re.compile(r"^(?P<status>OK|FAILED|NO TESTS RAN)(?: \((?P<details>.*)\))?$")
 DETAIL_RE = re.compile(r"^(?P<name>[a-z ]+)=(?P<count>0|[1-9]\d*)$")
 DETAIL_NAMES = {
     "failures",
@@ -75,8 +75,12 @@ def parse_unittest_counts(text: str) -> dict[str, int]:
     if status_match.group("status") == "FAILED" and not failure_like:
         raise ValueError("FAILED status is missing a failure-like count")
 
+    run = int(ran_match.group("run"))
+    if status_match.group("status") == "NO TESTS RAN" and run != 0:
+        raise ValueError("NO TESTS RAN cannot report a nonzero run count")
+
     return {
-        "run": int(ran_match.group("run")),
+        "run": run,
         "failures": counts["failures"],
         "errors": counts["errors"],
         "skipped": counts["skipped"],
