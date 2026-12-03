@@ -5,8 +5,8 @@ import importlib.util
 import json
 import os
 import re
-import sys
 import subprocess
+import sys
 import tempfile
 import threading
 import unittest
@@ -18,7 +18,6 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPT_PATH = REPO_ROOT / ".github" / "scripts" / "send_private_log.py"
 spec = importlib.util.spec_from_file_location("send_private_log", SCRIPT_PATH)
 send_private_log = importlib.util.module_from_spec(spec)
-sys.modules[spec.name] = send_private_log
 spec.loader.exec_module(send_private_log)
 
 MAX_CHARS = 54_000

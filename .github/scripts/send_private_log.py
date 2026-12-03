@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import codecs
-from dataclasses import dataclass
 import os
 import re
 import time
@@ -175,14 +174,14 @@ class StreamingRedactor:
         return "".join(output)
 
 
-@dataclass(frozen=True)
 class BoundedLog:
     """Count and retained ends of a redacted log without storing its middle."""
 
-    total_chars: int
-    head: str
-    tail: str
-    has_non_whitespace: bool
+    def __init__(self, total_chars: int, head: str, tail: str, has_non_whitespace: bool):
+        self.total_chars = total_chars
+        self.head = head
+        self.tail = tail
+        self.has_non_whitespace = has_non_whitespace
 
     def complete_text(self) -> str:
         if self.total_chars > HEAD_LOG_CHARS + TAIL_LOG_CHARS:
