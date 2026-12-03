@@ -155,6 +155,57 @@ def transition_worker(root, worker_index):
         )
 
 
+def wait_for_file(path, timeout_seconds=5):
+    path = Path(path)
+    deadline = time.monotonic() + timeout_seconds
+    while not path.exists():
+        if time.monotonic() >= deadline:
+            raise TimeoutError(f"timed out waiting for {path.name}")
+        time.sleep(0.005)
+
+
+def holding_write_worker(root):
+    store = harness.JsonSaleAttemptStore(Path(root) / "attempts")
+    with store.process_lock.locked():
+        Path(root, "holder-ready").write_text("ready", encoding="utf-8")
+        time.sleep(0.4)
+        rows = store.load()
+        holder_row = make_row(
+            state="LISTED",
+            key="synthetic-holder-row",
+            item_id="synthetic-holder-item",
+            external_listing_id="synthetic-holder-listing",
+            trade_offer_id="synthetic-holder-offer",
+        )
+        rows[holder_row.key] = holder_row
+        store.save(rows)
+
+
+def waiting_write_worker(root):
+    result_path = Path(root) / "waiting-write-result.json"
+    try:
+        wait_for_file(Path(root) / "holder-ready")
+        started = time.monotonic()
+        store = harness.JsonSaleAttemptStore(Path(root) / "attempts")
+        clock = make_clock()
+
+        def timed_transition(row):
+            time.sleep(0.1)
+            return harness.apply_transition(row, "ITEM_SENT", "AccountAction", clock)
+
+        result = store.update_row(load_fixture("identity_cases.json")["base_identity"]["key"], timed_transition)
+        write_process_result(
+            result_path,
+            {
+                "classification": result.decision.classification,
+                "accepted": result.decision.accepted,
+                "elapsed_seconds": time.monotonic() - started,
+            },
+        )
+    except Exception as exc:  # noqa: BLE001 - process results must capture every synthetic failure
+        write_process_result(result_path, {"error": type(exc).__name__, "message": str(exc)})
+
+
 def abandoning_write_worker(root):
     store = harness.JsonSaleAttemptStore(Path(root) / "attempts")
     store.process_lock.acquire()
@@ -282,6 +333,30 @@ class ConnectorStateMachineMultiprocessTests(unittest.TestCase):
             stored = state_store.load()[row.key]
             self.assertEqual(stored.state, "ITEM_SENT")
             self.assertEqual(len(stored.evidence), 1)
+
+    def test_multiprocess_restart_waits_while_another_process_holds_write(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            row = make_row(state="LISTED")
+            state_store = harness.JsonSaleAttemptStore(root / "attempts")
+            state_store.save({row.key: row})
+
+            ctx = fork_context(self)
+            holder = ctx.Process(target=holding_write_worker, args=(str(root),))
+            waiter = ctx.Process(target=waiting_write_worker, args=(str(root),))
+            run_processes(self, [holder, waiter])
+            self.assertEqual(holder.exitcode, 0)
+            self.assertEqual(waiter.exitcode, 0)
+            result = read_process_result(root / "waiting-write-result.json")
+            self.assertNotIn("error", result, result)
+            self.assertEqual(result["classification"], "Advanced")
+            self.assertTrue(result["accepted"])
+            self.assertGreaterEqual(result["elapsed_seconds"], 0.25)
+
+            rows = state_store.load()
+            self.assertEqual(rows[row.key].state, "ITEM_SENT")
+            self.assertIn("synthetic-holder-row", rows)
+            self.assertEqual(len(rows), 2)
 
     def test_multiprocess_abandoned_write_recovers_after_holder_crash(self):
         with tempfile.TemporaryDirectory() as tmpdir:
