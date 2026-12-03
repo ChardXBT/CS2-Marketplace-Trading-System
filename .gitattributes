@@ -10,6 +10,12 @@
 .github/scripts/prepare_git_crypt.sh !filter !diff
 .github/dependabot.yml !filter !diff
 
+# Public, strategy-free unittest CI evidence helpers and tests. These files
+# aggregate numerical unittest metadata only and use no network or credentials.
+/.github/scripts/extract_unittest_counts.py !filter !diff
+/.github/scripts/run_unit_tests.sh !filter !diff
+/tests/test_unittest_ci_evidence.py !filter !diff
+
 # Vendored build inputs: the git-crypt binary must run before unlock, and the
 # wheels hold only public PyPI packages. -text keeps them byte-exact.
 .github/vendor/** !filter !diff -text
