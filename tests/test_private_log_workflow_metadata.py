@@ -17,7 +17,8 @@ WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "tests.yml"
 
 
 def load_send_private_log():
-    if "requests" not in sys.modules:
+    inserted_fake_requests = "requests" not in sys.modules
+    if inserted_fake_requests:
         fake_requests = types.ModuleType("requests")
 
         class RequestException(Exception):
@@ -27,9 +28,13 @@ def load_send_private_log():
         fake_requests.post = None
         sys.modules["requests"] = fake_requests
 
-    spec = importlib.util.spec_from_file_location("send_private_log", SCRIPT_PATH)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    try:
+        spec = importlib.util.spec_from_file_location("send_private_log", SCRIPT_PATH)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+    finally:
+        if inserted_fake_requests:
+            del sys.modules["requests"]
     return module
 
 
@@ -137,7 +142,7 @@ class PrivateLogReporterMetadataTests(unittest.TestCase):
             if log_text is not None:
                 log_path.write_text(log_text, encoding="utf-8")
             env = {
-                "DISCORD_LOG_WEBHOOK_URL": "https://discord.com/api/webhooks/123456789012345678/example-token",
+                "DISCORD_LOG_WEBHOOK_URL": "https://example.test/webhook",
                 "RUNTIME_PRIVATE_LOG": str(log_path),
                 "RUN_URL": "https://example.test/actions/runs/1",
                 **outcome_env,
