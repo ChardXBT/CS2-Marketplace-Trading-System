@@ -12,10 +12,17 @@ import hashlib
 import json
 import os
 import threading
+import time
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - exercised only on platforms without POSIX flock
+    fcntl = None
 
 
 VALID_STATES = {
@@ -54,6 +61,14 @@ class DuplicateKeyError(ValidationError):
 
 
 class StorageWriteError(RuntimeError):
+    pass
+
+
+class CrossProcessLockError(StorageWriteError):
+    pass
+
+
+class CrossProcessLockTimeout(CrossProcessLockError):
     pass
 
 
@@ -245,6 +260,81 @@ class SaleAttempt:
         }
 
 
+class CrossProcessWriteLock:
+    """Reentrant exclusive file lock for independent offline test processes.
+
+    POSIX flock locks are owned by the operating-system process, so a crash or
+    os._exit releases the lock even when the lock file itself remains. Platforms
+    without flock fail closed instead of silently allowing unsynchronized writes.
+    """
+
+    def __init__(self, path: Path, timeout_seconds: float = 5.0):
+        self.path = Path(path)
+        self.timeout_seconds = timeout_seconds
+        self._condition = threading.Condition()
+        self._owner_thread: int | None = None
+        self._depth = 0
+        self._fd: int | None = None
+
+    def acquire(self) -> None:
+        if fcntl is None:
+            raise CrossProcessLockError("cross-process file locking is unavailable on this platform")
+        thread_id = threading.get_ident()
+        deadline = time.monotonic() + self.timeout_seconds
+        with self._condition:
+            if self._owner_thread == thread_id and self._depth > 0:
+                self._depth += 1
+                return
+            while self._depth > 0:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise CrossProcessLockTimeout("timed out waiting for in-process file-lock owner")
+                self._condition.wait(min(remaining, 0.05))
+
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            fd = os.open(self.path, os.O_RDWR | os.O_CREAT, 0o666)
+            try:
+                while True:
+                    try:
+                        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        break
+                    except BlockingIOError as exc:
+                        if time.monotonic() >= deadline:
+                            raise CrossProcessLockTimeout("timed out waiting for cross-process write lock") from exc
+                        time.sleep(0.01)
+                self._fd = fd
+                self._owner_thread = thread_id
+                self._depth = 1
+            except Exception:
+                os.close(fd)
+                raise
+
+    def release(self) -> None:
+        thread_id = threading.get_ident()
+        with self._condition:
+            if self._depth == 0 or self._owner_thread != thread_id or self._fd is None:
+                raise CrossProcessLockError("cross-process write lock released by a non-owner")
+            self._depth -= 1
+            if self._depth > 0:
+                return
+            fd = self._fd
+            self._fd = None
+            self._owner_thread = None
+            try:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            finally:
+                os.close(fd)
+                self._condition.notify_all()
+
+    @contextmanager
+    def locked(self):
+        self.acquire()
+        try:
+            yield
+        finally:
+            self.release()
+
+
 def _atomic_write_json(path: Path, value: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(path.name + ".tmp")
@@ -271,9 +361,10 @@ class JsonSaleAttemptStore:
         self.path = self.directory / "sale_attempts.json"
         self.fail_next_write = False
         self._lock = threading.RLock()
+        self.process_lock = CrossProcessWriteLock(self.path.with_name(self.path.name + ".lock"))
 
     def load(self) -> dict[str, SaleAttempt]:
-        with self._lock:
+        with self._lock, self.process_lock.locked():
             if not self.path.exists():
                 return {}
             value = json_loads_fail_closed(self.path.read_text(encoding="utf-8"))
@@ -288,7 +379,7 @@ class JsonSaleAttemptStore:
             return rows
 
     def save(self, rows: dict[str, SaleAttempt]) -> None:
-        with self._lock:
+        with self._lock, self.process_lock.locked():
             if self.fail_next_write:
                 self.fail_next_write = False
                 raise StorageWriteError("injected sale attempt store failure")
@@ -296,7 +387,7 @@ class JsonSaleAttemptStore:
             _atomic_write_json(self.path, payload)
 
     def update_row(self, key: str, mutator: Callable[[SaleAttempt], Any]) -> Any:
-        with self._lock:
+        with self._lock, self.process_lock.locked():
             rows = self.load()
             if key not in rows:
                 raise ValidationError("missing sale attempt row")
@@ -317,6 +408,20 @@ class IntentStore:
         self.path = self.directory / "intents.json"
         self.fail_next_write = False
         self._lock = threading.RLock()
+        self.process_lock = CrossProcessWriteLock(self.path.with_name(self.path.name + ".lock"))
+        self._key_locks: dict[str, CrossProcessWriteLock] = {}
+        self._key_locks_guard = threading.Lock()
+
+    def key_lock(self, key: str):
+        if not isinstance(key, str) or not key:
+            raise ValidationError("intent key lock requires a non-empty synthetic key")
+        digest = hashlib.sha256(key.encode("utf-8")).hexdigest()
+        with self._key_locks_guard:
+            lock = self._key_locks.get(digest)
+            if lock is None:
+                lock = CrossProcessWriteLock(self.directory / "intent-locks" / f"{digest}.lock")
+                self._key_locks[digest] = lock
+        return lock.locked()
 
     def _load(self) -> dict[str, dict[str, Any]]:
         if not self.path.exists():
@@ -333,7 +438,7 @@ class IntentStore:
         _atomic_write_json(self.path, intents)
 
     def record(self, intent: dict[str, Any]) -> None:
-        with self._lock:
+        with self._lock, self.process_lock.locked():
             intents = self._load()
             if intent["key"] in intents:
                 raise ValidationError("intent already exists")
@@ -347,11 +452,11 @@ class IntentStore:
             self._save(intents)
 
     def get(self, key: str) -> dict[str, Any] | None:
-        with self._lock:
+        with self._lock, self.process_lock.locked():
             return self._load().get(key)
 
     def mark_status(self, key: str, status: str, **fields: Any) -> None:
-        with self._lock:
+        with self._lock, self.process_lock.locked():
             intents = self._load()
             if key not in intents:
                 raise ValidationError("missing intent")
@@ -361,7 +466,7 @@ class IntentStore:
             self._save(intents)
 
     def mark_conflict(self, key: str, reason: str) -> None:
-        with self._lock:
+        with self._lock, self.process_lock.locked():
             intents = self._load()
             if key not in intents:
                 raise ValidationError("missing intent")
@@ -859,6 +964,11 @@ class WriteAheadExecutor:
 
     def execute(self, intent: dict[str, Any], crash_at: str | None = None) -> MutationOutcome:
         validate_intent(intent)
+        with self.intent_store.key_lock(intent["key"]):
+            return self._execute_with_key_lock(intent, crash_at)
+
+    def _execute_with_key_lock(self, intent: dict[str, Any], crash_at: str | None = None) -> MutationOutcome:
+        validate_intent(intent)
         now = self.clock.now()
         existing = self.intent_store.get(intent["key"])
         rate_limited_until = self.rate_limited_until
@@ -969,6 +1079,10 @@ class WriteAheadExecutor:
         return "manual_review_required"
 
     def recover_response_received(self, key: str) -> SaleAttempt:
+        with self.intent_store.key_lock(key):
+            return self._recover_response_received_with_key_lock(key)
+
+    def _recover_response_received_with_key_lock(self, key: str) -> SaleAttempt:
         intent = self.intent_store.get(key)
         if intent is None:
             raise ValidationError("missing intent")
@@ -983,6 +1097,10 @@ class WriteAheadExecutor:
         return row
 
     def reconcile_dispatched_intent(self, key: str) -> SaleAttempt:
+        with self.intent_store.key_lock(key):
+            return self._reconcile_dispatched_intent_with_key_lock(key)
+
+    def _reconcile_dispatched_intent_with_key_lock(self, key: str) -> SaleAttempt:
         intent = self.intent_store.get(key)
         if intent is None:
             raise ValidationError("missing intent")
