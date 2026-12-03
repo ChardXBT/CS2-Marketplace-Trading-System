@@ -54,8 +54,7 @@ The commit and push identifiers will be filled after fresh verification, commit,
 6. $env:PYTHONPATH='.'; python -m unittest discover -s tests ran 83 tests and reported 31 import errors from git-crypt ciphertext (SyntaxError: source code string cannot contain null bytes). The 52 readable tests completed, and the 7 new market-contract tests passed separately.
 
 ## Commit and push
-- Commit before final log update: 51580543925f5d317b7c7b90d02b570487e0db1.
-- Final commit hash will be recorded after this log update and amend.
 
-- Implementation commit: e2565f8bb8cee9ef142b698532933d09d5aa7b4.
+- Implementation commit: be2565f8bb8cee9ef142b698532933d09d5aa7b4.
+- Documentation log commit before this correction: 61b9a3612a1138de0aec7b7cc2049388a99264c9.
 - Branch push: origin/implement/competitor-audit-2026-12 completed successfully.
