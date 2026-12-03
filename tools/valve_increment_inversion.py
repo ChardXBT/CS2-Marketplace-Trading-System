@@ -502,6 +502,7 @@ def named_examples():
         (2, 42, 1, 0, "publisher_only_noncanonical_exact"),
         (2, 34, 3, 2, "mixed_caps_reachable_miss"),
         (39, 79, 39, 39, "both_capped_low_base_miss"),
+        (40, 42, 40, 40, "both_capped_negative_intermediate_exact"),
     )
     for increment, total, publisher_cap, platform_cap, label in capped_examples:
         result = inverse_exact(total, increment, publisher_cap, platform_cap)
