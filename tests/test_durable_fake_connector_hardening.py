@@ -108,6 +108,8 @@ class DurableFakeConnectorHardeningTests(unittest.TestCase):
             {"mutation_count": 0, "next_listing": True},
             {"mutation_count": "0", "next_listing": 1},
             {"mutation_count": 0, "next_listing": 1.5},
+            {"mutation_count": harness.MAX_JSON_SAFE_INTEGER + 1, "next_listing": 1},
+            {"mutation_count": 0, "next_listing": harness.MAX_JSON_SAFE_INTEGER + 1},
         ]
         for counters in counter_cases:
             with self.subTest(counters=counters), tempfile.TemporaryDirectory() as tmpdir:
@@ -138,11 +140,18 @@ class DurableFakeConnectorHardeningTests(unittest.TestCase):
         wrong_types["price_cents"] = -1
         row_cases.append(("negative-price", wrong_types))
         wrong_types = copy.deepcopy(valid)
+        wrong_types["price_cents"] = 0
+        row_cases.append(("zero-price", wrong_types))
+        wrong_types = copy.deepcopy(valid)
+        wrong_types["price_cents"] = harness.MAX_JSON_SAFE_INTEGER + 1
+        row_cases.append(("huge-price", wrong_types))
+        wrong_types = copy.deepcopy(valid)
         wrong_types["payload"] = []
         row_cases.append(("non-object-payload", wrong_types))
         wrong_types = copy.deepcopy(valid)
         wrong_types["unexpected"] = "synthetic-extra-field"
         row_cases.append(("unexpected-field", wrong_types))
+        row_cases.append(("non-object-row", []))
 
         for name, row in row_cases:
             with self.subTest(row_case=name), tempfile.TemporaryDirectory() as tmpdir:
@@ -154,6 +163,37 @@ class DurableFakeConnectorHardeningTests(unittest.TestCase):
 
                 with self.assertRaises(harness.ValidationError):
                     connector.total_mutation_count()
+
+    def test_durable_connector_rejects_missing_and_unknown_state_fields(self):
+        state_cases = [
+            ("missing-mutation_count", {"next_listing": 1, "remote_listings": {}}),
+            ("missing-next_listing", {"mutation_count": 0, "remote_listings": {}}),
+            ("missing-remote_listings", {"mutation_count": 0, "next_listing": 1}),
+            (
+                "unknown-field",
+                {"mutation_count": 0, "next_listing": 1, "remote_listings": {}, "synthetic_extra": True},
+            ),
+        ]
+        for name, state in state_cases:
+            with self.subTest(state_case=name), tempfile.TemporaryDirectory() as tmpdir:
+                connector = harness.DurableFakeConnector(Path(tmpdir) / "connector")
+                write_state_json(connector, state)
+
+                with self.assertRaises(harness.ValidationError):
+                    connector.total_mutation_count()
+
+    def test_durable_connector_accepts_valid_unicode_listing_row(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            connector = harness.DurableFakeConnector(Path(tmpdir) / "connector")
+            row = valid_listing("synthetic-external-write-ünicode-1")
+            row["marketplace"] = "synthetic-marketplace-ünicode"
+            row["item_id"] = "synthetic-item-ünicode"
+            write_state_json(
+                connector,
+                {"mutation_count": 0, "next_listing": 2, "remote_listings": {row["external_listing_id"]: row}},
+            )
+
+            self.assertEqual(connector.total_mutation_count(), 0)
 
     def test_durable_connector_rejects_listing_key_mismatch(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -196,6 +236,18 @@ class DurableFakeConnectorHardeningTests(unittest.TestCase):
             self.assertEqual(connector.mutation_count, 0)
             self.assertEqual(connector.remote_listings, {})
             self.assertEqual(connector.total_mutation_count(), 0)
+
+    def test_durable_connector_never_writes_malformed_listing_row(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            connector = harness.DurableFakeConnector(Path(tmpdir) / "connector")
+            intent = make_intent(price_cents=-1)
+
+            with self.assertRaises(harness.ValidationError):
+                connector.create_listing(intent, "success")
+
+            state = harness.json_loads_fail_closed(connector.path.read_text(encoding="utf-8"))
+            self.assertEqual(state["remote_listings"], {})
+            self.assertEqual(state["mutation_count"], 1)
 
     def test_multiprocess_abandoned_partial_temporary_write_does_not_corrupt_durable_state(self):
         with tempfile.TemporaryDirectory() as tmpdir:

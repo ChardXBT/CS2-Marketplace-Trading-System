@@ -988,7 +988,9 @@ class DurableFakeConnector(FakeConnector):
         if not isinstance(value, int) or isinstance(value, bool):
             raise ValidationError(f"durable fake connector {field_name} must be an integer")
         if value < minimum or value > MAX_JSON_SAFE_INTEGER:
-            raise ValidationError(f"durable fake connector {field_name} must stay between {minimum} and JSON-safe maximum")
+            raise ValidationError(
+                f"durable fake connector {field_name} must stay between {minimum} and JSON-safe maximum"
+            )
         return value
 
     @classmethod
@@ -1012,10 +1014,7 @@ class DurableFakeConnector(FakeConnector):
         if not isinstance(row["payload"], dict):
             raise ValidationError("durable fake connector listing payload must be an object")
 
-    def _load_state(self) -> dict[str, Any]:
-        if not self.path.exists():
-            return self._empty_state()
-        state = json_loads_fail_closed(self.path.read_text(encoding="utf-8"))
+    def _validate_state(self, state: Any) -> None:
         if not isinstance(state, dict):
             raise ValidationError("durable fake connector state must be an object")
         unknown = set(state) - self.STATE_FIELDS
@@ -1030,9 +1029,16 @@ class DurableFakeConnector(FakeConnector):
             raise ValidationError("durable fake connector listings must be an object")
         for key, row in state["remote_listings"].items():
             self._validate_listing_row(key, row)
+
+    def _load_state(self) -> dict[str, Any]:
+        if not self.path.exists():
+            return self._empty_state()
+        state = json_loads_fail_closed(self.path.read_text(encoding="utf-8"))
+        self._validate_state(state)
         return copy.deepcopy(state)
 
     def _save_state(self, state: dict[str, Any]) -> None:
+        self._validate_state(state)
         _atomic_write_json(self.path, state)
 
     def _record_mutation(self) -> None:
