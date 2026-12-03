@@ -303,7 +303,7 @@ function addCounts(target, part) {
   target.max_correction_steps = Math.max(target.max_correction_steps, part.max_correction_steps);
 }
 
-function mergeIncrementResults(source, sourcePath, incrementResults) {
+function mergeIncrementResults(source, incrementResults) {
   const byIncrement = new Map(incrementResults.map((result) => [result.increment, result]));
   const aggregate = emptyCounts();
   aggregate.instrumented_candidate_mismatches = 0;
@@ -412,7 +412,7 @@ async function main() {
 
   const source = fs.readFileSync(sourcePath, 'utf8');
   const incrementResults = await evaluateAcrossWorkers(source, sourcePath, increments);
-  const result = mergeIncrementResults(source, sourcePath, incrementResults);
+  const result = mergeIncrementResults(source, incrementResults);
   console.log(JSON.stringify(result, null, 2));
 }
 
