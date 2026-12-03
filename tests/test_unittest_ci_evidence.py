@@ -25,7 +25,10 @@ def load_extractor_module():
     return module
 
 
-extractor = load_extractor_module()
+try:
+    extractor = load_extractor_module()
+except FileNotFoundError:
+    extractor = None
 
 
 def summary(run_count, status="OK", details=""):
