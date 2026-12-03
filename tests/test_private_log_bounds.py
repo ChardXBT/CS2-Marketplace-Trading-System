@@ -215,7 +215,7 @@ class PrivateLogBoundsTests(unittest.TestCase):
         self.assertTrue(read_sizes)
         self.assertNotIn(-1, read_sizes)
         self.assertNotIn(0, read_sizes)
-        self.assertLessEqual(max(read_sizes), send_private_log.LOG_READ_CHUNK_BYTES)
+        self.assertLessEqual(max(read_sizes), send_private_log.LOG_READ_CHUNK_CHARS)
         self.assertEqual(bounded.total_chars, len(text))
         self.assertLessEqual(len(bounded.head), send_private_log.HEAD_LOG_CHARS)
         self.assertLessEqual(len(bounded.tail), send_private_log.TAIL_LOG_CHARS)

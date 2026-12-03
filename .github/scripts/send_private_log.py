@@ -15,8 +15,6 @@ MAX_LOG_CHARS = 54_000
 HEAD_LOG_CHARS = 9_000
 TAIL_LOG_CHARS = MAX_LOG_CHARS - HEAD_LOG_CHARS
 LOG_READ_CHUNK_CHARS = 64 * 1024
-# Backward-compatible name for the fixed ingestion chunk budget.
-LOG_READ_CHUNK_BYTES = LOG_READ_CHUNK_CHARS
 # Discord webhook tokens are far shorter than this in practice. The bound keeps
 # streaming redaction memory fixed while token-continuation state handles any
 # additional token characters without buffering them.
@@ -78,7 +76,8 @@ def _stream_redaction_pattern(environment: dict[str, str] | None = None):
     parts = []
     secrets = sorted(configured_secret_values(environment), key=len, reverse=True)
     if secrets:
-        parts.append("(?P<secret>" + "|".join(re.escape(secret) for secret in secrets) + ")")
+        alternatives = "|".join(re.escape(secret) for secret in secrets)
+        parts.append("(?P<secret>" + alternatives + ")")
     parts.append(
         "(?P<discord_webhook>"
         r"(?i:https?://(?:(?:canary|ptb)\.)?(?:discord(?:app)?\.com)/api/webhooks/"
@@ -282,7 +281,11 @@ def truncate_bounded_log(bounded: BoundedLog, max_chars: int = MAX_LOG_CHARS) ->
     marker_base_chars = len(omission_marker(0)) - 1
     retained_chars = max_chars - marker_base_chars - len(str(bounded.total_chars))
     for _ in range(16):
-        next_retained = max_chars - marker_base_chars - len(str(bounded.total_chars - retained_chars))
+        next_retained = (
+            max_chars
+            - marker_base_chars
+            - len(str(bounded.total_chars - retained_chars))
+        )
         if next_retained == retained_chars:
             break
         retained_chars = next_retained
