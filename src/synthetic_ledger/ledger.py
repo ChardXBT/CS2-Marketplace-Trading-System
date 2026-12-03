@@ -441,6 +441,7 @@ def record_confirmation(
                 "automation_blocked": False,
             }
 
+    confirmation = None
     for attempt in range(20):
         try:
             conn.execute("BEGIN IMMEDIATE")
@@ -473,14 +474,14 @@ def record_confirmation(
                 (evidence["external_transaction_id"], now, key),
             )
             conn.commit()
-            rebuild_projection(conn)
-            return {
+            confirmation = {
                 "status": "confirmed",
                 "idempotency_key": key,
                 "payload_hash": intent["payload_hash"],
                 "ledger_entry_id": cursor.lastrowid,
                 "automation_blocked": False,
             }
+            break
         except sqlite3.IntegrityError:
             conn.rollback()
             classified = _classify_ledger_integrity_error(conn, key, intent, evidence, now)
@@ -502,7 +503,10 @@ def record_confirmation(
             if not _locked_error(exc) or attempt == 19:
                 raise
             time.sleep(0.01 * (attempt + 1))
-    raise AssertionError("unreachable")
+    if confirmation is None:
+        raise AssertionError("unreachable")
+    rebuild_projection(conn)
+    return confirmation
 
 
 def execute_operation(
@@ -770,7 +774,11 @@ def validate_backup_file(path: str | Path) -> dict[str, Any]:
     backup_path = Path(path)
     if not backup_path.exists():
         raise LedgerValidationError("missing_backup", "synthetic ledger backup does not exist")
-    if not backup_path.is_file() or backup_path.stat().st_size == 0:
+    try:
+        backup_size = backup_path.stat().st_size
+    except OSError as exc:
+        raise LedgerValidationError("invalid_backup", "synthetic ledger backup metadata cannot be read") from exc
+    if not backup_path.is_file() or backup_size == 0:
         raise LedgerValidationError("invalid_backup", "synthetic ledger backup is empty or not a file")
 
     conn = None
@@ -779,6 +787,8 @@ def validate_backup_file(path: str | Path) -> dict[str, Any]:
         integrity = conn.execute("PRAGMA integrity_check").fetchone()[0]
         if integrity != "ok":
             raise LedgerValidationError("invalid_backup", "synthetic ledger backup failed SQLite integrity_check")
+        if conn.execute("PRAGMA foreign_key_check").fetchone() is not None:
+            raise LedgerValidationError("invalid_backup", "synthetic ledger backup failed SQLite foreign_key_check")
         tables = {
             row["name"]
             for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
@@ -835,6 +845,42 @@ def _valid_ledger_file(path: Path) -> bool:
         return False
 
 
+def _record_recovery_holds(
+    conn: sqlite3.Connection,
+    evidence_inputs: list[dict[str, Any]],
+    now: str,
+) -> int:
+    for evidence in evidence_inputs:
+        key = evidence["idempotency_key"]
+        ledger_row = conn.execute(
+            "SELECT * FROM ledger_entry WHERE idempotency_key = ?",
+            (key,),
+        ).fetchone()
+        if ledger_row is not None:
+            intent = get_intent(conn, key)
+            if intent is not None and _ledger_exact_match(ledger_row, intent, evidence):
+                continue
+            reason = "stale_backup_conflicting_positive_evidence"
+        else:
+            reason = "stale_backup_missing_positive_evidence"
+        with conn:
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO operation_recovery_hold(
+                    idempotency_key, reason, evidence_digest, external_transaction_id, created_at
+                ) VALUES (?, ?, ?, ?, ?)
+                """,
+                (
+                    key,
+                    reason,
+                    evidence["evidence_digest"],
+                    evidence["external_transaction_id"],
+                    now,
+                ),
+            )
+    return conn.execute("SELECT COUNT(*) FROM operation_recovery_hold").fetchone()[0]
+
+
 def restore_ledger_state(
     primary_path: str | Path,
     backup_path: str | Path,
@@ -858,13 +904,14 @@ def restore_ledger_state(
     if _valid_ledger_file(primary):
         conn = connect(primary)
         try:
+            hold_count = _record_recovery_holds(conn, evidence_inputs, now)
             return {
-                "status": "primary_valid",
+                "status": "primary_valid_stale_blocked" if hold_count else "primary_valid",
                 "primary_state": "valid",
-                "automation_blocked": False,
+                "automation_blocked": bool(hold_count),
                 "backup_state_digest": backup_info["state_digest"],
                 "restored_state_digest": ledger_state_digest(conn),
-                "recovery_hold_count": conn.execute("SELECT COUNT(*) FROM operation_recovery_hold").fetchone()[0],
+                "recovery_hold_count": hold_count,
             }
         finally:
             conn.close()
@@ -884,29 +931,7 @@ def restore_ledger_state(
     conn = connect(primary)
     try:
         validate_backup_file(primary)
-        for evidence in evidence_inputs:
-            ledger_row = conn.execute(
-                "SELECT ledger_entry_id FROM ledger_entry WHERE idempotency_key = ?",
-                (evidence["idempotency_key"],),
-            ).fetchone()
-            if ledger_row is not None:
-                continue
-            with conn:
-                conn.execute(
-                    """
-                    INSERT OR IGNORE INTO operation_recovery_hold(
-                        idempotency_key, reason, evidence_digest, external_transaction_id, created_at
-                    ) VALUES (?, ?, ?, ?, ?)
-                    """,
-                    (
-                        evidence["idempotency_key"],
-                        "stale_backup_missing_positive_evidence",
-                        evidence["evidence_digest"],
-                        evidence["external_transaction_id"],
-                        now,
-                    ),
-                )
-        hold_count = conn.execute("SELECT COUNT(*) FROM operation_recovery_hold").fetchone()[0]
+        hold_count = _record_recovery_holds(conn, evidence_inputs, now)
         return {
             "status": "restored_stale_blocked" if hold_count else "restored_from_backup",
             "primary_state": primary_state,

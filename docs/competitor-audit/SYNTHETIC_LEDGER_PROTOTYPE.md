@@ -11,11 +11,13 @@ The fixture values in `tests/fixtures/synthetic_ledger/operations.json` are not 
 
 ## Model
 
-The plaintext SQLite schema in `src/synthetic_ledger/schema.sql` has three durable record families:
+The plaintext SQLite schema in `src/synthetic_ledger/schema.sql` has four durable record families and one derived projection:
 
 1. `operation_intent`: the pre-dispatch durable intent, keyed by a scoped idempotency key and canonical payload hash.
 2. `ledger_entry`: an insert-only signed integer-cent money fact. Update and delete triggers fail closed.
 3. `idempotency_conflict`: durable quarantine when the same key is reused with a different payload or external identity.
+4. `operation_recovery_hold`: a durable fail-closed barrier created when positive synthetic evidence is absent from a restored stale backup.
+5. `projection_total`: a mutable operation-type total that can be deleted and rebuilt from `ledger_entry`; it is operational state, not a money fact.
 
 The key contains schema version, synthetic marketplace scope, synthetic account scope, operation type, and a hash of the subject. Amount and evidence digest are deliberately not key components: changing either under the same logical operation must be a conflict. Exact replay returns the original result. A changed payload blocks automation.
 
@@ -24,6 +26,14 @@ The key contains schema version, synthetic marketplace scope, synthetic account 
 The executor commits the intent before dispatch. It then marks the intent `dispatching` before invoking the local test dispatcher. A timeout or process-crash window leaves the operation `ambiguous` or `dispatching`; absence of evidence is not proof that the external effect did not happen, so automatic retry is blocked. Positive synthetic external evidence bound to the same idempotency key can reconcile the operation once. The ledger insert and intent confirmation occur in one local transaction.
 
 Reversals and adjustments are new signed entries. The original row is not updated or deleted.
+
+## Import, projection, and backup rules
+
+Fixture validation is two-phase: every row is validated before any row is imported, so a malformed row cannot leave a partial import. Unknown fixture schema versions fail closed. Valid rows are processed in timestamp and canonical-payload order, making out-of-order fixture input deterministic; the importer also applies the idempotent plaintext migration when needed rather than depending on call order.
+
+`rebuild_projection` deletes and rebuilds `projection_total` exclusively from immutable ledger rows. Tests simulate projection loss by deleting the projection and prove the rebuild reproduces the same totals and state digest. The projection never rewrites ledger history.
+
+`create_backup` writes a validated SQLite backup copy. `restore_ledger_state` accepts only a backup that exists, passes SQLite `integrity_check` and `foreign_key_check`, contains the required synthetic tables, and has the schema migration marker. Missing or corrupt primary state can be restored from that valid backup. If the caller supplies positive synthetic evidence that is missing from the restored backup, recovery writes an `operation_recovery_hold`; automatic redispatch is blocked until positive evidence reconciles the operation through `recover_operation`. This models the stale-backup barrier without using live accounts, marketplaces, credentials, or money.
 
 ## Amount and rounding rules
 
@@ -45,6 +55,7 @@ Run the prototype tests in a locked public checkout with:
 
 ```bash
 PYTHONPATH=. python -X utf8 tests/test_synthetic_ledger.py
+PYTHONPATH=. python -X utf8 tests/test_synthetic_ledger_failure_matrix.py
 ```
 
-The tests use temporary directories, fake timestamps, generated evidence, and local threads. They do not use network access or credentials.
+The tests use temporary directories, fake timestamps, generated evidence, local threads, and temporary SQLite backup files. They do not use network access or credentials.

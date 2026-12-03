@@ -1,8 +1,9 @@
 import copy
 import json
+import shutil
+import tempfile
 import threading
 import unittest
-import tempfile
 from pathlib import Path
 
 from src.synthetic_ledger import ledger
@@ -79,9 +80,9 @@ class SyntheticLedgerFailureMatrixTests(unittest.TestCase):
             {**valid_row, "unexpected": "field"},
             {**valid_row, "occurred_at": "not-a-utc-time"},
         ]
-        for row in malformed_rows:
+        for index, row in enumerate(malformed_rows):
             with self.subTest(row=row):
-                db_path = Path(self.temp_dir.name) / f"malformed-{malformed_rows.index(row)}.sqlite3"
+                db_path = Path(self.temp_dir.name) / f"malformed-{index}.sqlite3"
                 conn = ledger.connect(db_path)
                 try:
                     ledger.apply_migrations(conn, NOW)
@@ -187,55 +188,66 @@ class SyntheticLedgerFailureMatrixTests(unittest.TestCase):
                     verify.close()
 
     def test_stale_backup_recovery_blocks_automatic_retry_until_positive_evidence(self):
-        primary_path = Path(self.temp_dir.name) / "stale-primary.sqlite3"
-        backup_path = Path(self.temp_dir.name) / "stale-backup.sqlite3"
-        source = ledger.connect(primary_path)
-        ledger.apply_migrations(source, NOW)
-        payload = self.payload()
-        created = ledger.persist_intent(source, payload, NOW)
-        self.assertEqual(created["status"], "created")
-        ledger.create_backup(source, backup_path)
-
-        captured_evidence = []
-
-        def dispatch_after_backup(key, dispatched_payload):
-            self.assertEqual(dispatched_payload, payload)
-            evidence = self.response(payload)
-            evidence["idempotency_key"] = key
-            captured_evidence.append(evidence)
-            return evidence
-
-        completed = ledger.execute_operation(source, payload, dispatch_after_backup, NOW)
-        self.assertEqual(completed["status"], "confirmed")
-        self.assertEqual(len(captured_evidence), 1)
-        source.close()
-        primary_path.unlink()
-
-        restored = ledger.restore_ledger_state(
-            primary_path,
-            backup_path,
-            NOW,
-            newer_evidence=captured_evidence,
+        cases = (
+            ("missing-primary", "restored_stale_blocked"),
+            ("valid-stale-primary", "primary_valid_stale_blocked"),
         )
-        self.assertEqual(restored["status"], "restored_stale_blocked")
-        self.assertTrue(restored["automation_blocked"])
+        for case, expected_status in cases:
+            with self.subTest(case=case):
+                case_dir = Path(self.temp_dir.name) / case
+                case_dir.mkdir()
+                primary_path = case_dir / "stale-primary.sqlite3"
+                backup_path = case_dir / "stale-backup.sqlite3"
+                source = ledger.connect(primary_path)
+                ledger.apply_migrations(source, NOW)
+                payload = self.payload()
+                created = ledger.persist_intent(source, payload, NOW)
+                self.assertEqual(created["status"], "created")
+                ledger.create_backup(source, backup_path)
 
-        restored_conn = ledger.connect(primary_path)
-        try:
-            def forbidden_dispatch(_key, _payload):
-                raise AssertionError("stale restored backup must not automatically redispatch")
+                captured_evidence = []
 
-            retried = ledger.execute_operation(restored_conn, payload, forbidden_dispatch, NOW)
-            self.assertEqual(retried["status"], "blocked_stale_recovery")
-            self.assertTrue(retried["automation_blocked"])
-            self.assertEqual(restored_conn.execute("SELECT COUNT(*) FROM ledger_entry").fetchone()[0], 0)
+                def dispatch_after_backup(key, dispatched_payload):
+                    self.assertEqual(dispatched_payload, payload)
+                    evidence = self.response(payload)
+                    evidence["idempotency_key"] = key
+                    captured_evidence.append(evidence)
+                    return evidence
 
-            key = captured_evidence[0]["idempotency_key"]
-            recovered = ledger.recover_operation(restored_conn, key, captured_evidence[0], NOW)
-            self.assertEqual(recovered["status"], "confirmed_from_external_evidence")
-            self.assertEqual(restored_conn.execute("SELECT COUNT(*) FROM ledger_entry").fetchone()[0], 1)
-        finally:
-            restored_conn.close()
+                completed = ledger.execute_operation(source, payload, dispatch_after_backup, NOW)
+                self.assertEqual(completed["status"], "confirmed")
+                self.assertEqual(len(captured_evidence), 1)
+                source.close()
+                if case == "missing-primary":
+                    primary_path.unlink()
+                else:
+                    shutil.copyfile(backup_path, primary_path)
+
+                restored = ledger.restore_ledger_state(
+                    primary_path,
+                    backup_path,
+                    NOW,
+                    newer_evidence=captured_evidence,
+                )
+                self.assertEqual(restored["status"], expected_status)
+                self.assertTrue(restored["automation_blocked"])
+
+                restored_conn = ledger.connect(primary_path)
+                try:
+                    def forbidden_dispatch(_key, _payload):
+                        raise AssertionError("stale restored backup must not automatically redispatch")
+
+                    retried = ledger.execute_operation(restored_conn, payload, forbidden_dispatch, NOW)
+                    self.assertEqual(retried["status"], "blocked_stale_recovery")
+                    self.assertTrue(retried["automation_blocked"])
+                    self.assertEqual(restored_conn.execute("SELECT COUNT(*) FROM ledger_entry").fetchone()[0], 0)
+
+                    key = captured_evidence[0]["idempotency_key"]
+                    recovered = ledger.recover_operation(restored_conn, key, captured_evidence[0], NOW)
+                    self.assertEqual(recovered["status"], "confirmed_from_external_evidence")
+                    self.assertEqual(restored_conn.execute("SELECT COUNT(*) FROM ledger_entry").fetchone()[0], 1)
+                finally:
+                    restored_conn.close()
 
     def test_projection_rebuild_after_projection_loss_reproduces_totals(self):
         ledger.import_fixture(self.conn, fixture_document(), NOW)
