@@ -10,6 +10,11 @@
 .github/scripts/prepare_git_crypt.sh !filter !diff
 .github/dependabot.yml !filter !diff
 
+# Public, strategy-free workflow shell regression tests. This file reads only
+# plaintext workflow metadata and uses anonymous local stubs; it must remain
+# reviewable on GitHub.
+/tests/test_monitor_clock_skew.py !filter !diff
+
 # Vendored build inputs: the git-crypt binary must run before unlock, and the
 # wheels hold only public PyPI packages. -text keeps them byte-exact.
 .github/vendor/** !filter !diff -text
