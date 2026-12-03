@@ -10,8 +10,11 @@ writers are real rather than mocked away.
 from __future__ import annotations
 
 import json
+import os
 import re
+import shutil
 import sqlite3
+import tempfile
 import time
 import unicodedata
 from datetime import datetime
@@ -23,6 +26,7 @@ from typing import Any, Callable
 SCHEMA_VERSION = "synthetic-ledger/1"
 FIXTURE_SCHEMA_VERSION = "synthetic-ledger-fixture/1"
 PUBLIC_SNAPSHOT_SCHEMA_VERSION = "synthetic-ledger-public-snapshot/1"
+BACKUP_SCHEMA_VERSION = "synthetic-ledger-backup/1"
 MAX_AMOUNT_CENTS = 2**63 - 1
 CURRENCY = "USD"
 
@@ -42,6 +46,14 @@ PAYLOAD_FIELDS = {
 }
 FIXTURE_OPERATION_FIELDS = PAYLOAD_FIELDS | {"occurred_at"}
 EVIDENCE_FIELDS = {"idempotency_key", "external_transaction_id", "evidence_digest", "occurred_at"}
+REQUIRED_LEDGER_TABLES = {
+    "schema_migrations",
+    "operation_intent",
+    "ledger_entry",
+    "idempotency_conflict",
+    "projection_total",
+    "operation_recovery_hold",
+}
 
 SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,127}$")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -181,15 +193,13 @@ def idempotency_key(payload: dict[str, Any]) -> str:
 
 
 def apply_migrations(conn: sqlite3.Connection, now: str) -> list[int]:
-    """Apply the plaintext schema idempotently and return newly applied versions."""
+    """Apply the plaintext schema idempotently and return newly applied versions.
+
+    The prototype schema is declarative and every object uses IF NOT EXISTS, so
+    rerunning it is safe and also repairs a partially applied synthetic schema.
+    """
 
     validate_utc_timestamp(now, "applied_at")
-    migration_exists = conn.execute(
-        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'"
-    ).fetchone()
-    if migration_exists and conn.execute("SELECT 1 FROM schema_migrations WHERE version = 1").fetchone():
-        return []
-
     schema_sql = (Path(__file__).with_name("schema.sql")).read_text(encoding="utf-8")
     conn.executescript(schema_sql)
     with conn:
@@ -463,6 +473,7 @@ def record_confirmation(
                 (evidence["external_transaction_id"], now, key),
             )
             conn.commit()
+            rebuild_projection(conn)
             return {
                 "status": "confirmed",
                 "idempotency_key": key,
@@ -533,6 +544,18 @@ def execute_operation(
             "ledger_entry_id": ledger_row["ledger_entry_id"],
             "automation_blocked": False,
         }
+    recovery_hold = conn.execute(
+        "SELECT * FROM operation_recovery_hold WHERE idempotency_key = ?",
+        (key,),
+    ).fetchone()
+    if recovery_hold is not None:
+        return {
+            "status": "blocked_stale_recovery",
+            "idempotency_key": key,
+            "payload_hash": intent["payload_hash"],
+            "automation_blocked": True,
+            "recovery_hold_reason": recovery_hold["reason"],
+        }
     if intent["state"] != "pending" or intent["dispatch_attempts"] != 0:
         return {
             "status": "blocked_ambiguous",
@@ -573,28 +596,35 @@ def recover_operation(
     external_evidence: dict[str, Any] | None,
     now: str,
 ) -> dict[str, Any]:
-    """Recover a persisted intent after restart without assuming absence means not completed."""
+    """Recover a persisted intent after restart without assuming absence means not completed.
+
+    Positive evidence is evaluated before the local pending fast path because a
+    restored stale backup can look pending even when the external effect later
+    completed. Without evidence, that same pending state remains provably not
+    sent only for the synthetic backup boundary represented by the input.
+    """
 
     intent = get_intent(conn, key)
     if intent is None:
         raise KeyError(f"unknown idempotency key: {key}")
     if intent["state"] == "confirmed":
         return {"status": "already_confirmed", "idempotency_key": key, "safe_to_dispatch": False}
+
+    if external_evidence is not None:
+        evidence = validate_external_evidence(external_evidence)
+        if evidence["idempotency_key"] != key:
+            return {"status": "blocked_ambiguous", "idempotency_key": key, "safe_to_dispatch": False}
+        result = record_confirmation(conn, key, evidence, now)
+        if result["status"] == "confirmed":
+            result["status"] = "confirmed_from_external_evidence"
+        elif result["status"] == "exact_duplicate":
+            result["status"] = "already_confirmed"
+        result["safe_to_dispatch"] = False
+        return result
+
     if intent["state"] == "pending" and intent["dispatch_attempts"] == 0:
         return {"status": "not_sent", "idempotency_key": key, "safe_to_dispatch": True}
-    if external_evidence is None:
-        return {"status": "blocked_ambiguous", "idempotency_key": key, "safe_to_dispatch": False}
-
-    evidence = validate_external_evidence(external_evidence)
-    if evidence["idempotency_key"] != key:
-        return {"status": "blocked_ambiguous", "idempotency_key": key, "safe_to_dispatch": False}
-    result = record_confirmation(conn, key, evidence, now)
-    if result["status"] == "confirmed":
-        result["status"] = "confirmed_from_external_evidence"
-    elif result["status"] == "exact_duplicate":
-        result["status"] = "already_confirmed"
-    result["safe_to_dispatch"] = False
-    return result
+    return {"status": "blocked_ambiguous", "idempotency_key": key, "safe_to_dispatch": False}
 
 
 def _validate_fixture(fixture: Any) -> dict[str, Any]:
@@ -614,18 +644,10 @@ def _validate_fixture(fixture: Any) -> dict[str, Any]:
     return fixture
 
 
-def import_fixture(conn: sqlite3.Connection, fixture: dict[str, Any], now: str) -> dict[str, Any]:
-    """Import deterministic synthetic operations idempotently.
+def _validated_fixture_operations(fixture: dict[str, Any]) -> list[dict[str, Any]]:
+    """Validate every row before import and return a deterministic processing order."""
 
-    A conflicting fixture row is quarantined. Re-running the same fixture does
-    not duplicate operations, entries, or conflict records.
-    """
-
-    fixture = _validate_fixture(fixture)
-    created_count = 0
-    exact_duplicate_count = 0
-    conflict_count = 0
-
+    records = []
     for index, operation in enumerate(fixture["operations"]):
         if not isinstance(operation, dict):
             raise LedgerValidationError("invalid_type", f"fixture operation {index} must be an object")
@@ -638,6 +660,31 @@ def import_fixture(conn: sqlite3.Connection, fixture: dict[str, Any], now: str) 
         occurred_at = validate_utc_timestamp(operation["occurred_at"], "occurred_at")
         payload = {field: operation[field] for field in sorted(PAYLOAD_FIELDS)}
         normalized = validate_operation_payload(payload)
+        records.append({"index": index, "occurred_at": occurred_at, "payload": normalized})
+    records.sort(key=lambda record: (record["occurred_at"], _canonical_json(record["payload"])))
+    return records
+
+
+def import_fixture(conn: sqlite3.Connection, fixture: dict[str, Any], now: str) -> dict[str, Any]:
+    """Import deterministic synthetic operations idempotently.
+
+    Validation is two-phase so one malformed row cannot leave a partial import.
+    Valid rows are processed in timestamp/canonical-payload order rather than
+    trusting file order. Re-running the same fixture does not duplicate
+    operations, entries, or conflict records.
+    """
+
+    fixture = _validate_fixture(fixture)
+    operations = _validated_fixture_operations(fixture)
+    apply_migrations(conn, now)
+    created_count = 0
+    exact_duplicate_count = 0
+    conflict_count = 0
+
+    for operation in operations:
+        index = operation["index"]
+        occurred_at = operation["occurred_at"]
+        normalized = operation["payload"]
         intent_result = persist_intent(conn, normalized, now)
         key = intent_result["idempotency_key"]
         if intent_result["status"] == "conflict":
@@ -675,6 +722,7 @@ def import_fixture(conn: sqlite3.Connection, fixture: dict[str, Any], now: str) 
         if confirmation["status"] not in {"confirmed", "exact_duplicate"}:
             raise RuntimeError(f"synthetic import could not confirm operation {index}: {confirmation['status']}")
 
+    rebuild_projection(conn)
     return {
         "schema_version": fixture["schema_version"],
         "operation_rows_seen": len(fixture["operations"]),
@@ -686,16 +734,210 @@ def import_fixture(conn: sqlite3.Connection, fixture: dict[str, Any], now: str) 
     }
 
 
+def rebuild_projection(conn: sqlite3.Connection) -> dict[str, dict[str, int]]:
+    """Rebuild the mutable operation-type projection from immutable ledger rows."""
+
+    with conn:
+        conn.execute("DELETE FROM projection_total")
+        conn.execute(
+            """
+            INSERT INTO projection_total(entry_type, entry_count, total_amount_cents, last_ledger_entry_id)
+            SELECT entry_type, COUNT(*), SUM(amount_cents), MAX(ledger_entry_id)
+            FROM ledger_entry
+            GROUP BY entry_type
+            """
+        )
+    rows = conn.execute(
+        """
+        SELECT entry_type, entry_count, total_amount_cents, last_ledger_entry_id
+        FROM projection_total
+        ORDER BY entry_type
+        """
+    ).fetchall()
+    return {
+        row["entry_type"]: {
+            "entry_count": row["entry_count"],
+            "total_amount_cents": row["total_amount_cents"],
+            "last_ledger_entry_id": row["last_ledger_entry_id"],
+        }
+        for row in rows
+    }
+
+
+def validate_backup_file(path: str | Path) -> dict[str, Any]:
+    """Validate a synthetic SQLite backup and return redacted metadata."""
+
+    backup_path = Path(path)
+    if not backup_path.exists():
+        raise LedgerValidationError("missing_backup", "synthetic ledger backup does not exist")
+    if not backup_path.is_file() or backup_path.stat().st_size == 0:
+        raise LedgerValidationError("invalid_backup", "synthetic ledger backup is empty or not a file")
+
+    conn = None
+    try:
+        conn = connect(backup_path)
+        integrity = conn.execute("PRAGMA integrity_check").fetchone()[0]
+        if integrity != "ok":
+            raise LedgerValidationError("invalid_backup", "synthetic ledger backup failed SQLite integrity_check")
+        tables = {
+            row["name"]
+            for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+        }
+        missing_tables = sorted(REQUIRED_LEDGER_TABLES - tables)
+        if missing_tables:
+            raise LedgerValidationError("invalid_backup", f"synthetic ledger backup is missing table {missing_tables[0]}")
+        migration = conn.execute("SELECT 1 FROM schema_migrations WHERE version = 1").fetchone()
+        if migration is None:
+            raise LedgerValidationError("invalid_backup", "synthetic ledger backup has no schema migration marker")
+        return {
+            "schema_version": BACKUP_SCHEMA_VERSION,
+            "state_digest": ledger_state_digest(conn),
+            "operation_intent_count": conn.execute("SELECT COUNT(*) FROM operation_intent").fetchone()[0],
+            "ledger_entry_count": conn.execute("SELECT COUNT(*) FROM ledger_entry").fetchone()[0],
+        }
+    except (OSError, sqlite3.Error) as exc:
+        raise LedgerValidationError("invalid_backup", "synthetic ledger backup is not a valid SQLite ledger") from exc
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+def create_backup(conn: sqlite3.Connection, backup_path: str | Path) -> dict[str, Any]:
+    """Create a validated SQLite backup copy of the synthetic ledger."""
+
+    destination = Path(backup_path)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    fd, temporary_name = tempfile.mkstemp(prefix=f".{destination.name}.", suffix=".tmp", dir=destination.parent)
+    os.close(fd)
+    temporary_path = Path(temporary_name)
+    temporary_path.unlink()
+    try:
+        backup_conn = sqlite3.connect(str(temporary_path))
+        try:
+            conn.backup(backup_conn)
+        finally:
+            backup_conn.close()
+        validate_backup_file(temporary_path)
+        os.replace(temporary_path, destination)
+        return validate_backup_file(destination)
+    finally:
+        if temporary_path.exists():
+            temporary_path.unlink()
+
+
+def _valid_ledger_file(path: Path) -> bool:
+    if not path.exists() or not path.is_file():
+        return False
+    try:
+        validate_backup_file(path)
+        return True
+    except LedgerValidationError:
+        return False
+
+
+def restore_ledger_state(
+    primary_path: str | Path,
+    backup_path: str | Path,
+    now: str,
+    *,
+    newer_evidence: list[dict[str, Any]] | tuple[dict[str, Any], ...] | None = None,
+) -> dict[str, Any]:
+    """Restore a missing or corrupt synthetic primary from a validated backup.
+
+    Positive evidence supplied by the caller is fail-closed input: when the
+    restored backup does not contain the corresponding ledger row, a durable
+    recovery hold blocks automatic redispatch. The hold does not publish or
+    require live evidence; tests pass generated evidence objects explicitly.
+    """
+
+    validate_utc_timestamp(now, "restored_at")
+    primary = Path(primary_path)
+    backup_info = validate_backup_file(backup_path)
+    evidence_inputs = [validate_external_evidence(item) for item in (newer_evidence or [])]
+
+    if _valid_ledger_file(primary):
+        conn = connect(primary)
+        try:
+            return {
+                "status": "primary_valid",
+                "primary_state": "valid",
+                "automation_blocked": False,
+                "backup_state_digest": backup_info["state_digest"],
+                "restored_state_digest": ledger_state_digest(conn),
+                "recovery_hold_count": conn.execute("SELECT COUNT(*) FROM operation_recovery_hold").fetchone()[0],
+            }
+        finally:
+            conn.close()
+
+    primary_state = "missing" if not primary.exists() else "corrupt"
+    primary.parent.mkdir(parents=True, exist_ok=True)
+    fd, temporary_name = tempfile.mkstemp(prefix=f".{primary.name}.restore.", suffix=".tmp", dir=primary.parent)
+    os.close(fd)
+    temporary_path = Path(temporary_name)
+    try:
+        shutil.copyfile(backup_path, temporary_path)
+        os.replace(temporary_path, primary)
+    finally:
+        if temporary_path.exists():
+            temporary_path.unlink()
+
+    conn = connect(primary)
+    try:
+        validate_backup_file(primary)
+        for evidence in evidence_inputs:
+            ledger_row = conn.execute(
+                "SELECT ledger_entry_id FROM ledger_entry WHERE idempotency_key = ?",
+                (evidence["idempotency_key"],),
+            ).fetchone()
+            if ledger_row is not None:
+                continue
+            with conn:
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO operation_recovery_hold(
+                        idempotency_key, reason, evidence_digest, external_transaction_id, created_at
+                    ) VALUES (?, ?, ?, ?, ?)
+                    """,
+                    (
+                        evidence["idempotency_key"],
+                        "stale_backup_missing_positive_evidence",
+                        evidence["evidence_digest"],
+                        evidence["external_transaction_id"],
+                        now,
+                    ),
+                )
+        hold_count = conn.execute("SELECT COUNT(*) FROM operation_recovery_hold").fetchone()[0]
+        return {
+            "status": "restored_stale_blocked" if hold_count else "restored_from_backup",
+            "primary_state": primary_state,
+            "automation_blocked": bool(hold_count),
+            "backup_state_digest": backup_info["state_digest"],
+            "restored_state_digest": ledger_state_digest(conn),
+            "recovery_hold_count": hold_count,
+        }
+    finally:
+        conn.close()
+
+
 def ledger_state_digest(conn: sqlite3.Connection) -> str:
     """Digest durable table state in a deterministic order."""
 
     tables = {}
-    for table in ("schema_migrations", "operation_intent", "ledger_entry", "idempotency_conflict"):
+    for table in (
+        "schema_migrations",
+        "operation_intent",
+        "ledger_entry",
+        "idempotency_conflict",
+        "projection_total",
+        "operation_recovery_hold",
+    ):
         order_column = {
             "schema_migrations": "version",
             "operation_intent": "operation_intent_id",
             "ledger_entry": "ledger_entry_id",
             "idempotency_conflict": "idempotency_key",
+            "projection_total": "entry_type",
+            "operation_recovery_hold": "idempotency_key",
         }[table]
         rows = [dict(row) for row in conn.execute(f"SELECT * FROM {table} ORDER BY {order_column}")]
         tables[table] = rows
@@ -717,6 +959,8 @@ def public_snapshot(conn: sqlite3.Connection) -> dict[str, Any]:
             "operation_intents": conn.execute("SELECT COUNT(*) FROM operation_intent").fetchone()[0],
             "ledger_entries": conn.execute("SELECT COUNT(*) FROM ledger_entry").fetchone()[0],
             "idempotency_conflicts": conn.execute("SELECT COUNT(*) FROM idempotency_conflict").fetchone()[0],
+            "projection_totals": conn.execute("SELECT COUNT(*) FROM projection_total").fetchone()[0],
+            "operation_recovery_holds": conn.execute("SELECT COUNT(*) FROM operation_recovery_hold").fetchone()[0],
         },
         "state_digest": ledger_state_digest(conn),
     }

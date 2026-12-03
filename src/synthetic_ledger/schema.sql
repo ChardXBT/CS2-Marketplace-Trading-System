@@ -63,6 +63,23 @@ CREATE TABLE IF NOT EXISTS idempotency_conflict (
     created_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS projection_total (
+    entry_type TEXT PRIMARY KEY CHECK (entry_type IN (
+        'purchase_cost', 'sale_proceeds', 'marketplace_fee', 'adjustment', 'reversal', 'import'
+    )),
+    entry_count INTEGER NOT NULL CHECK (entry_count >= 0),
+    total_amount_cents INTEGER NOT NULL,
+    last_ledger_entry_id INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS operation_recovery_hold (
+    idempotency_key TEXT PRIMARY KEY,
+    reason TEXT NOT NULL,
+    evidence_digest TEXT NOT NULL,
+    external_transaction_id TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
 CREATE TRIGGER IF NOT EXISTS ledger_entry_append_only_update
 BEFORE UPDATE ON ledger_entry
 BEGIN
