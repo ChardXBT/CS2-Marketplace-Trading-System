@@ -19,6 +19,20 @@ class T(unittest.TestCase):
  def test_disabled_until_evidence(self):
   out=build_go_no_go_checklist(fixture())
   self.assertIn('automatic-live-trading',out['disabled_until_evidence']);self.assertNotIn('automatic-live-trading',out['minimum_slice'])
+ def test_gate_shape_and_controlled_status_validation(self):
+  for patch in [{'key':''},{'key':' base-price'},{'status':'typo'},{'evidence':''},{'evidence':None}]:
+   f=fixture();f['gates'][1].update(patch)
+   with self.assertRaises(ValueError):build_go_no_go_checklist(f)
+  f=fixture();f['gates'].append(gate('BASE-PRICE'))
+  with self.assertRaises(ValueError):build_go_no_go_checklist(f)
+ def test_feature_and_upstream_shape_validation(self):
+  for features in [[None],['automatic-live-trading','automatic-live-trading'],[{}],'not-list']:
+   f=fixture();f['proposed_features']=features
+   with self.assertRaises((ValueError,TypeError)):build_go_no_go_checklist(f)
+  for upstream in [[None],['x','X'],'not-list']:
+   f=fixture();f['upstream_issues']=upstream
+   with self.assertRaises((ValueError,TypeError)):build_go_no_go_checklist(f)
+
  def test_validation_and_fixture(self):
   with self.assertRaises(ValueError):build_go_no_go_checklist({'schema':'bad'})
   f=json.load(open('tests/fixtures/mvp_pricing_gates_v1.json'));out=build_go_no_go_checklist(f)
