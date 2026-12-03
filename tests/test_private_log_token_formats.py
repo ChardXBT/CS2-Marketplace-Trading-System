@@ -1,7 +1,14 @@
 """Synthetic format-level redaction checks for private workflow logs."""
 
 import importlib.util
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import threading
 import unittest
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 
@@ -78,6 +85,62 @@ class PrivateLogTokenFormatTests(unittest.TestCase):
         self.assertNotIn(marketplace_key, redacted)
         self.assertNotIn("synthetic-webhook-token", redacted)
         self.assertIn("[REDACTED]", redacted)
+
+    def test_script_entry_point_posts_only_redacted_synthetic_tokens_to_local_webhook(self):
+        payloads = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0"))
+                payloads.append(json.loads(self.rfile.read(length).decode("utf-8")))
+                self.send_response(204)
+                self.end_headers()
+
+            def log_message(self, format, *args):
+                pass
+
+        server = HTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            classic = classic_token("ghs")
+            fine_grained = fine_grained_token()
+            marketplace_key = "synthetic-marketplace-key-123"
+            with tempfile.TemporaryDirectory() as tempdir:
+                log_path = Path(tempdir) / "private.log"
+                log_path.write_text(
+                    f"first {classic}\nsecond {fine_grained}\nkey {marketplace_key}\n",
+                    encoding="utf-8",
+                )
+                webhook = f"http://127.0.0.1:{server.server_port}/api/webhooks/1/local-test"
+                env = {
+                    "HOME": os.environ.get("HOME", ""),
+                    "PATH": os.environ.get("PATH", ""),
+                    "PYTHONIOENCODING": "utf-8",
+                    "DISCORD_LOG_WEBHOOK_URL": webhook,
+                    "CSFLOAT_API_KEY": marketplace_key,
+                    "RUNTIME_PRIVATE_LOG": str(log_path),
+                }
+                result = subprocess.run(
+                    [sys.executable, str(SCRIPT_PATH)],
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                    check=False,
+                )
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=5)
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        content = "".join(payload["content"] for payload in payloads)
+        self.assertNotIn(classic, content)
+        self.assertNotIn(fine_grained, content)
+        self.assertNotIn(marketplace_key, content)
+        self.assertEqual(content.count("[REDACTED_GITHUB_TOKEN]"), 2)
+        self.assertIn("[REDACTED]", content)
 
 
 if __name__ == "__main__":
