@@ -189,10 +189,11 @@ class SyntheticLedgerFailureMatrixTests(unittest.TestCase):
 
     def test_stale_backup_recovery_blocks_automatic_retry_until_positive_evidence(self):
         cases = (
-            ("missing-primary", "restored_stale_blocked"),
-            ("valid-stale-primary", "primary_valid_stale_blocked"),
+            ("missing-primary", True, "restored_stale_blocked"),
+            ("valid-stale-primary", True, "primary_valid_stale_blocked"),
+            ("valid-stale-primary-without-intent", False, "primary_valid_stale_blocked"),
         )
-        for case, expected_status in cases:
+        for case, persist_before_backup, expected_status in cases:
             with self.subTest(case=case):
                 case_dir = Path(self.temp_dir.name) / case
                 case_dir.mkdir()
@@ -201,9 +202,13 @@ class SyntheticLedgerFailureMatrixTests(unittest.TestCase):
                 source = ledger.connect(primary_path)
                 ledger.apply_migrations(source, NOW)
                 payload = self.payload()
-                created = ledger.persist_intent(source, payload, NOW)
-                self.assertEqual(created["status"], "created")
+                if persist_before_backup:
+                    created = ledger.persist_intent(source, payload, NOW)
+                    self.assertEqual(created["status"], "created")
                 ledger.create_backup(source, backup_path)
+                if not persist_before_backup:
+                    created = ledger.persist_intent(source, payload, NOW)
+                    self.assertEqual(created["status"], "created")
 
                 captured_evidence = []
 
