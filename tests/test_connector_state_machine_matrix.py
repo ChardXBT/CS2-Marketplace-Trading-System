@@ -7,6 +7,8 @@ runtime state or contacts a marketplace.
 
 import copy
 import json
+import subprocess
+import sys
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
@@ -79,10 +81,10 @@ class ConnectorStateMachineMatrixTests(unittest.TestCase):
             store.save(rows)
             self.assertEqual(len(store.load()), len(fixture["valid_states"]))
 
-            rows["synthetic-attempt-unknown"] = make_row(
-                key="synthetic-attempt-unknown", state=fixture["unknown_state"]
-            )
+            unknown_row = make_row(key="synthetic-attempt-unknown").to_dict()
+            unknown_row["state"] = fixture["unknown_state"]
             payload = {key: row.to_dict() for key, row in rows.items()}
+            payload["synthetic-attempt-unknown"] = unknown_row
             store.path.write_text(json.dumps(payload), encoding="utf-8")
             with self.assertRaises(harness.UnknownStateError):
                 store.load()
@@ -536,6 +538,25 @@ class ConnectorStateMachineMatrixTests(unittest.TestCase):
         self.assertEqual(harness.parse_utc("2026-01-02T00:00:00Z"), BASE_TIME)
         with self.assertRaises(harness.ValidationError):
             harness.parse_utc("2026-01-02T00:00:00+01:00")
+
+    def test_fixture_backed_offline_command_summary_is_deterministic(self):
+        script = Path(__file__).parent / "connector_state_machine_harness.py"
+        command = [sys.executable, "-X", "utf8", str(script), str(FIXTURE_DIR)]
+        first = subprocess.run(command, check=True, capture_output=True, text=True)
+        second = subprocess.run(command, check=True, capture_output=True, text=True)
+        self.assertEqual(first.stdout, second.stdout)
+        summary = json.loads(first.stdout)
+        self.assertEqual(summary["result"], "ok")
+        states = load_fixture("states.json")
+        self.assertEqual(summary["fixture_files"], len(list(FIXTURE_DIR.glob("*.json"))))
+        self.assertEqual(
+            summary["transition_triples"],
+            len(states["valid_states"]) * len(states["valid_states"]) * len(states["sources"]),
+        )
+        self.assertEqual(summary["valid_states"], len(states["valid_states"]))
+        self.assertEqual(summary["required_cases"], len(load_fixture("transition_cases.json")["required_cases"]))
+        self.assertTrue(summary["redaction_verified"])
+        self.assertEqual(sum(summary["classification_counts"].values()), summary["transition_triples"])
 
 
 if __name__ == "__main__":

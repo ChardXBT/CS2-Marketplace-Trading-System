@@ -13,7 +13,8 @@
     "nested": {
       "session_token": "SYNTHETIC_SESSION_TOKEN_DO_NOT_USE",
       "safe_operation": "create_listing",
-      "synthetic_fixture": true
+      "synthetic_fixture": true,
+      "canonical_event": "{\"account_id\":\"synthetic-account-001\",\"item_id\":\"synthetic-item-001\",\"price_cents\":1000,\"safe_operation\":\"create_listing\"}"
     }
   },
   "sensitive_literals": [
