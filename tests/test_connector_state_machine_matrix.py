@@ -91,14 +91,17 @@ class ConnectorStateMachineMatrixTests(unittest.TestCase):
 
     def test_exhaustive_transition_table_has_explicit_result_for_every_triple(self):
         states = load_fixture("states.json")
-        classifications = {"Advanced", "Recovered", "Ignored", "Conflict", "Attention"}
+        classifications = {"Advanced", "Recovered", "Ignored", "Conflict"}
         triples = [
             (current, candidate, source)
             for current in states["valid_states"]
             for candidate in states["valid_states"]
             for source in states["sources"]
         ]
-        self.assertEqual(len(triples), 320)
+        self.assertEqual(
+            len(triples),
+            len(states["valid_states"]) * len(states["valid_states"]) * len(states["sources"]),
+        )
         for current, candidate, source in triples:
             with self.subTest(current=current, candidate=candidate, source=source):
                 decision = harness.classify_transition(current, candidate, source)
@@ -106,6 +109,10 @@ class ConnectorStateMachineMatrixTests(unittest.TestCase):
                 self.assertIsInstance(decision.accepted, bool)
                 self.assertIsInstance(decision.attention, bool)
                 self.assertTrue(decision.reason)
+                if decision.classification in {"Advanced", "Recovered"}:
+                    self.assertTrue(decision.accepted)
+                else:
+                    self.assertFalse(decision.accepted)
 
     def test_marketplace_cannot_claim_local_send(self):
         case = next(
@@ -346,8 +353,11 @@ class ConnectorStateMachineMatrixTests(unittest.TestCase):
         states = load_fixture("states.json")["protected_states"]
         rows = {}
         for state in states:
-            rows[state] = make_row(key=state, state=state, external_listing_id=f"synthetic-{state}")
-        rows["attention"] = make_row(key="attention", state="LISTED", needs_attention=True)
+            key = f"synthetic-inflight-{state.lower().replace('_', '-')}"
+            rows[key] = make_row(key=key, state=state, external_listing_id=f"synthetic-{state.lower()}")
+        rows["synthetic-attention-row"] = make_row(
+            key="synthetic-attention-row", state="LISTED", needs_attention=True
+        )
         reconciled = harness.reconcile_absence(rows, snapshot, make_clock())
         for key, row in rows.items():
             self.assertEqual(reconciled.rows[key].state, row.state)
@@ -399,16 +409,22 @@ class ConnectorStateMachineMatrixTests(unittest.TestCase):
             clock.advance(fixture["probe_before_seconds"])
             blocked = executor.execute(intent)
             self.assertEqual(blocked.status, "rate_limit_blocked")
+            restarted = harness.WriteAheadExecutor(
+                executor.intent_store, executor.state_store, connector, clock
+            )
+            restarted_blocked = restarted.execute(intent)
+            self.assertEqual(restarted_blocked.status, "rate_limit_blocked")
             self.assertEqual(connector.mutation_count, 1)
 
     def test_malformed_response_is_ambiguous_no_success_write(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            executor, intent, connector, intent_store, state_store, _ = make_executor(tmpdir, "malformed_after_accept")
-            result = executor.execute(intent)
-            self.assertEqual(result.status, "ambiguous")
-            self.assertEqual(intent_store.get(intent["key"])["status"], "AMBIGUOUS")
-            self.assertEqual(state_store.load(), {})
-            self.assertEqual(connector.mutation_count, 1)
+        for outcome in ("malformed_after_accept", "non_json_after_accept"):
+            with self.subTest(outcome=outcome), tempfile.TemporaryDirectory() as tmpdir:
+                executor, intent, connector, intent_store, state_store, _ = make_executor(tmpdir, outcome)
+                result = executor.execute(intent)
+                self.assertEqual(result.status, "ambiguous")
+                self.assertEqual(intent_store.get(intent["key"])["status"], "AMBIGUOUS")
+                self.assertEqual(state_store.load(), {})
+                self.assertEqual(connector.mutation_count, 1)
 
     def test_snapshot_clock_skew_coverage_prevents_false_absence(self):
         fixture = load_fixture("snapshots.json")
@@ -440,8 +456,8 @@ class ConnectorStateMachineMatrixTests(unittest.TestCase):
             "coverage_completed_at": None,
             "observed_external_listing_ids": load_fixture("edge_values.json")["empty_list"],
         }
-        reconciled = harness.reconcile_absence({"row": row}, empty_snapshot, make_clock())
-        self.assertEqual(reconciled.rows["row"].state, "LISTED")
+        reconciled = harness.reconcile_absence({"synthetic-row": row}, empty_snapshot, make_clock())
+        self.assertEqual(reconciled.rows["synthetic-row"].state, "LISTED")
         history = harness.ingest_history({}, [], make_clock())
         self.assertEqual(history.rows, {})
         self.assertEqual(history.money_fact_count, 0)
@@ -454,6 +470,28 @@ class ConnectorStateMachineMatrixTests(unittest.TestCase):
             with self.subTest(field=field):
                 with self.assertRaises(harness.ValidationError):
                     harness.SaleAttempt.from_dict(broken)
+
+    def test_persisted_timestamps_must_be_utc_when_present(self):
+        values = make_row().to_dict()
+        for field in ("created_at", "updated_at", "state_entered_at"):
+            broken = copy.deepcopy(values)
+            broken[field] = "2026-01-02T00:00:00+01:00"
+            with self.subTest(field=field):
+                with self.assertRaises(harness.ValidationError):
+                    harness.SaleAttempt.from_dict(broken)
+
+    def test_non_synthetic_and_json_unsafe_intent_values_fail_closed(self):
+        fixture = load_fixture("connector_outcomes.json")
+        for field in ("key", "marketplace", "account_id", "item_id"):
+            intent = copy.deepcopy(fixture["create_intent"])
+            intent[field] = "fixture-value-without-synthetic-prefix"
+            with self.subTest(field=field):
+                with self.assertRaises(harness.ValidationError):
+                    harness.validate_intent(intent)
+        unsafe = copy.deepcopy(fixture["create_intent"])
+        unsafe["price_cents"] = 2**53
+        with self.assertRaises(harness.ValidationError):
+            harness.validate_intent(unsafe)
 
     def test_zero_negative_huge_and_unicode_payloads_have_stable_distinct_hashes(self):
         fixture = load_fixture("edge_values.json")

@@ -192,6 +192,9 @@ class SaleAttempt:
         for field_name in cls.OPTIONAL_STRING_FIELDS:
             if field_name in value and value[field_name] is not None and not isinstance(value[field_name], str):
                 raise ValidationError(f"{field_name} must be null or a string")
+        for field_name in ("created_at", "updated_at", "state_entered_at"):
+            if value.get(field_name) is not None:
+                parse_utc(value[field_name])
         price_cents = value.get("price_cents")
         if price_cents is not None:
             if not isinstance(price_cents, int) or isinstance(price_cents, bool):
@@ -384,6 +387,9 @@ def validate_intent(intent: dict[str, Any]) -> None:
     for field_name in ("key", "operation", "marketplace", "account_id", "item_id"):
         if not isinstance(intent.get(field_name), str) or not intent[field_name]:
             raise ValidationError(f"intent {field_name} must be a non-empty synthetic string")
+    for field_name in ("key", "marketplace", "account_id", "item_id"):
+        if not intent[field_name].startswith("synthetic"):
+            raise ValidationError(f"intent {field_name} must use an explicit synthetic identifier")
     price_cents = intent.get("price_cents")
     if price_cents is not None:
         if not isinstance(price_cents, int) or isinstance(price_cents, bool):
@@ -463,6 +469,9 @@ def apply_transition(
         next_row.state = candidate
         next_row.state_entered_at = now
         next_row.updated_at = now
+        if decision.attention:
+            next_row.needs_attention = True
+            next_row.attention_reason = decision.reason
         evidence = {
             "source": source,
             "candidate": candidate,
@@ -551,7 +560,10 @@ def reconcile_absence(
             result.preserved_uncertain.append(key)
             result.reasons[key] = "incomplete_snapshot"
             continue
-        assert coverage_interval is not None
+        if coverage_interval is None:
+            result.preserved_uncertain.append(key)
+            result.reasons[key] = "missing_coverage_interval"
+            continue
         if row.updated_at is not None and parse_utc(row.updated_at) > coverage_interval[1]:
             result.preserved_uncertain.append(key)
             result.reasons[key] = "coverage_finished_before_row_version"
@@ -737,7 +749,7 @@ def redact_evidence(value: Any, key: str = "") -> Any:
         stripped = value.strip()
         if stripped.startswith("{") or stripped.startswith("["):
             try:
-                embedded = json.loads(value)
+                embedded = json_loads_fail_closed(value)
             except (json.JSONDecodeError, DuplicateKeyError):
                 embedded = None
             if embedded is not None:
@@ -773,7 +785,13 @@ class FakeConnector:
     def create_listing(self, intent: dict[str, Any], outcome: str) -> dict[str, Any]:
         self.mutation_count += 1
         self.calls.append(copy.deepcopy(intent))
-        accepted = outcome in {"success", "timeout_after_accept", "drop_response_after_accept", "malformed_after_accept"}
+        accepted = outcome in {
+            "success",
+            "timeout_after_accept",
+            "drop_response_after_accept",
+            "malformed_after_accept",
+            "non_json_after_accept",
+        }
         external_id = self._accept_listing(intent) if accepted else None
         if outcome == "success":
             return {"external_listing_id": external_id}
@@ -783,6 +801,8 @@ class FakeConnector:
             raise DroppedResponseError("synthetic dropped response")
         if outcome == "malformed_after_accept":
             return {"raw_shape": "synthetic-non-json-response"}
+        if outcome == "non_json_after_accept":
+            return "synthetic-non-json-response"  # type: ignore[return-value]
         if outcome == "rate_limited":
             raise RateLimitError(int(intent.get("rate_limit_retry_after_seconds", 60)))
         raise ValidationError(f"unknown fake connector outcome: {outcome}")
@@ -840,11 +860,14 @@ class WriteAheadExecutor:
     def execute(self, intent: dict[str, Any], crash_at: str | None = None) -> MutationOutcome:
         validate_intent(intent)
         now = self.clock.now()
-        if self.rate_limited_until is not None and now < self.rate_limited_until:
+        existing = self.intent_store.get(intent["key"])
+        rate_limited_until = self.rate_limited_until
+        if rate_limited_until is None and existing is not None and existing.get("rate_limited_until"):
+            rate_limited_until = parse_utc(existing["rate_limited_until"])
+        if rate_limited_until is not None and now < rate_limited_until:
             return MutationOutcome("rate_limit_blocked", reason="inside_explicit_retry_window")
 
         digest = intent_payload_hash(intent)
-        existing = self.intent_store.get(intent["key"])
         if existing is not None:
             if existing.get("payload_digest") != digest:
                 self.intent_store.mark_conflict(intent["key"], "payload_hash_mismatch")
@@ -878,7 +901,12 @@ class WriteAheadExecutor:
             return MutationOutcome("ambiguous", reason="timeout")
         except RateLimitError as exc:
             self.rate_limited_until = self.clock.now() + timedelta(seconds=exc.retry_after_seconds)
-            self.intent_store.mark_status(intent["key"], "RATE_LIMITED", retry_after_seconds=exc.retry_after_seconds)
+            self.intent_store.mark_status(
+                intent["key"],
+                "RATE_LIMITED",
+                retry_after_seconds=exc.retry_after_seconds,
+                rate_limited_until=format_utc(self.rate_limited_until),
+            )
             return MutationOutcome("rate_limited", retry_after_seconds=exc.retry_after_seconds, reason="explicit_rate_limit")
 
         external_id = response.get("external_listing_id") if isinstance(response, dict) else None
