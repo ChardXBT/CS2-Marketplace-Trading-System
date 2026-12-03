@@ -215,6 +215,66 @@ def abandoning_write_worker(root):
     os._exit(0)
 
 
+class CrashingPartialBatchRecoveryStore(harness.JsonSaleAttemptStore):
+    """Store whose first synthetic batch-recovery save crashes inside reconciliation."""
+
+    def save(self, rows):
+        temporary = self.path.with_name(self.path.name + ".tmp")
+        temporary.parent.mkdir(parents=True, exist_ok=True)
+        temporary.write_text('{"synthetic-partial-batch-write":', encoding="utf-8")
+        os._exit(0)
+
+
+def partial_batch_worker(root, worker_index, batch_key, items, succeeded_items):
+    result_path = Path(root) / f"partial-batch-result-{worker_index}.json"
+    try:
+        file_barrier(Path(root) / "barrier", 2)
+        store = RaceInstrumentedSaleAttemptStore(Path(root) / "attempts")
+        result = harness.execute_partial_batch_fixture(
+            harness.FakeConnector(),
+            store,
+            make_clock(),
+            batch_key,
+            items,
+            succeeded_items,
+        )
+        write_process_result(
+            result_path,
+            {
+                "worker_index": worker_index,
+                "status": "ok",
+                "batch_key": batch_key,
+                "succeeded_items": list(succeeded_items),
+                "reconciled_items": result.reconciled_items,
+                "unresolved_items": result.unresolved_items,
+            },
+        )
+    except Exception as exc:  # noqa: BLE001 - process results must capture every synthetic failure
+        write_process_result(
+            result_path,
+            {
+                "worker_index": worker_index,
+                "batch_key": batch_key,
+                "succeeded_items": list(succeeded_items),
+                "error": type(exc).__name__,
+                "message": str(exc),
+            },
+        )
+
+
+def crashing_partial_batch_worker(root, batch_key, items, succeeded_items):
+    store = CrashingPartialBatchRecoveryStore(Path(root) / "attempts")
+    harness.execute_partial_batch_fixture(
+        harness.FakeConnector(),
+        store,
+        make_clock(),
+        batch_key,
+        items,
+        succeeded_items,
+    )
+    Path(root, "crash-worker-unexpectedly-completed").write_text("completed", encoding="utf-8")
+
+
 def fork_context(test_case):
     try:
         return multiprocessing.get_context("fork")
@@ -255,6 +315,18 @@ class ConnectorStateMachineMultiprocessTests(unittest.TestCase):
         for result in results:
             self.assertNotIn("error", result, result)
         return results
+
+    def run_partial_batch_pair(self, root, worker_specs):
+        ctx = fork_context(self)
+        processes = [
+            ctx.Process(
+                target=partial_batch_worker,
+                args=(str(root), index, spec["batch_key"], spec["items"], spec["succeeded_items"]),
+            )
+            for index, spec in enumerate(worker_specs)
+        ]
+        run_processes(self, processes)
+        return [read_process_result(Path(root) / f"partial-batch-result-{index}.json") for index in range(2)]
 
     def test_multiprocess_exact_retry_dedupes_to_single_completed_write(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -380,6 +452,120 @@ class ConnectorStateMachineMultiprocessTests(unittest.TestCase):
             loaded = restarted_store.load()[replacement.key]
             self.assertEqual(loaded.state, "CANCELLED")
             self.assertFalse(temporary.exists(), "abandoned partial temporary write was not recovered")
+
+    def test_multiprocess_simultaneous_partial_batch_recovery_preserves_distinct_batch_rows(self):
+        fixture = load_fixture("connector_outcomes.json")["batch"]
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            (root / "barrier").mkdir()
+            specs = [
+                {
+                    "batch_key": fixture["key"] + "-first",
+                    "items": fixture["items"],
+                    "succeeded_items": [fixture["items"][0]],
+                },
+                {
+                    "batch_key": fixture["key"] + "-second",
+                    "items": fixture["items"],
+                    "succeeded_items": [fixture["items"][1]],
+                },
+            ]
+            results = self.run_partial_batch_pair(root, specs)
+            for result in results:
+                self.assertEqual(result.get("status"), "ok", result)
+
+            rows = harness.JsonSaleAttemptStore(root / "attempts").load()
+            self.assertEqual(set(rows), {fixture["key"] + "-first-row-0", fixture["key"] + "-second-row-0"})
+            self.assertEqual(rows[fixture["key"] + "-first-row-0"].item_id, fixture["items"][0])
+            self.assertEqual(rows[fixture["key"] + "-second-row-0"].item_id, fixture["items"][1])
+            for row in rows.values():
+                self.assertEqual(len(row.evidence), 1)
+                self.assertTrue(row.evidence[0]["partial_batch"])
+
+    def test_multiprocess_identical_partial_batch_recovery_converges_without_duplicate_rows(self):
+        fixture = load_fixture("connector_outcomes.json")["batch"]
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            (root / "barrier").mkdir()
+            spec = {
+                "batch_key": fixture["key"],
+                "items": fixture["items"],
+                "succeeded_items": fixture["succeeded_before_transport_error"],
+            }
+            results = self.run_partial_batch_pair(root, [spec, copy.deepcopy(spec)])
+            for result in results:
+                self.assertEqual(result.get("status"), "ok", result)
+                self.assertEqual(result["reconciled_items"], fixture["succeeded_before_transport_error"])
+
+            rows = harness.JsonSaleAttemptStore(root / "attempts").load()
+            row_key = fixture["key"] + "-row-0"
+            self.assertEqual(set(rows), {row_key})
+            self.assertEqual(rows[row_key].item_id, fixture["succeeded_before_transport_error"][0])
+            self.assertEqual(len(rows[row_key].evidence), 1)
+
+    def test_multiprocess_conflicting_batch_keys_fail_closed_without_overwrite(self):
+        fixture = load_fixture("connector_outcomes.json")["batch"]
+        first_item = fixture["items"][0]
+        second_item = fixture["items"][1]
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            (root / "barrier").mkdir()
+            specs = [
+                {
+                    "batch_key": fixture["key"],
+                    "items": [first_item, second_item],
+                    "succeeded_items": [first_item],
+                },
+                {
+                    "batch_key": fixture["key"],
+                    "items": [second_item, first_item],
+                    "succeeded_items": [second_item],
+                },
+            ]
+            results = self.run_partial_batch_pair(root, specs)
+            successes = [result for result in results if result.get("status") == "ok"]
+            conflicts = [result for result in results if result.get("error") == "ValidationError"]
+            self.assertEqual(len(successes), 1, results)
+            self.assertEqual(len(conflicts), 1, results)
+
+            rows = harness.JsonSaleAttemptStore(root / "attempts").load()
+            row_key = fixture["key"] + "-row-0"
+            self.assertEqual(set(rows), {row_key})
+            self.assertEqual(rows[row_key].item_id, successes[0]["succeeded_items"][0])
+            self.assertEqual(len(rows[row_key].evidence), 1)
+
+    def test_multiprocess_abandoned_partial_batch_recovery_write_recovers_after_crash(self):
+        fixture = load_fixture("connector_outcomes.json")["batch"]
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            ctx = fork_context(self)
+            process = ctx.Process(
+                target=crashing_partial_batch_worker,
+                args=(str(root), fixture["key"], fixture["items"], fixture["succeeded_before_transport_error"]),
+            )
+            process.start()
+            process.join(PROCESS_JOIN_TIMEOUT_SECONDS)
+            self.assertFalse(process.is_alive(), "crashing synthetic batch writer did not finish")
+            self.assertEqual(process.exitcode, 0)
+            self.assertFalse((root / "crash-worker-unexpectedly-completed").exists())
+
+            restarted_store = harness.JsonSaleAttemptStore(root / "attempts")
+            temporary = restarted_store.path.with_name(restarted_store.path.name + ".tmp")
+            self.assertEqual(temporary.read_text(encoding="utf-8"), '{"synthetic-partial-batch-write":')
+            result = harness.execute_partial_batch_fixture(
+                harness.FakeConnector(),
+                restarted_store,
+                make_clock(),
+                fixture["key"],
+                fixture["items"],
+                fixture["succeeded_before_transport_error"],
+            )
+            self.assertEqual(result.reconciled_items, fixture["succeeded_before_transport_error"])
+            rows = restarted_store.load()
+            row_key = fixture["key"] + "-row-0"
+            self.assertEqual(set(rows), {row_key})
+            self.assertEqual(rows[row_key].item_id, fixture["succeeded_before_transport_error"][0])
+            self.assertFalse(temporary.exists(), "abandoned partial-batch temporary write was not recovered")
 
 
 if __name__ == "__main__":
