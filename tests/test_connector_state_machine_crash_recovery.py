@@ -9,6 +9,7 @@ credentials, network access, or a marketplace.
 import copy
 import os
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -31,6 +32,15 @@ def build_executor(root):
     connector = harness.DurableFakeConnector(root / "connector")
     executor = harness.WriteAheadExecutor(intent_store, state_store, connector, make_clock())
     return executor, connector, intent_store, state_store
+
+
+class SlowRecoveryExecutor(harness.WriteAheadExecutor):
+    """Executor that holds the recovery key lock long enough for overlap to be observable."""
+
+    def recover_write_ahead_intent(self, key, complete_snapshot):
+        with self.intent_store.key_lock(key):
+            time.sleep(0.1)
+            return self._recover_write_ahead_intent_with_key_lock(key, complete_snapshot)
 
 
 def crash_executor_worker(root, crash_at, outcome):
@@ -57,7 +67,13 @@ def recovery_worker(root, worker_index, key, complete_snapshot, use_barrier):
     try:
         if use_barrier:
             file_barrier(root / "recovery-barrier", 2)
-        executor, connector, _, _ = build_executor(root)
+        base_executor, connector, _, _ = build_executor(root)
+        executor = SlowRecoveryExecutor(
+            base_executor.intent_store,
+            base_executor.state_store,
+            connector,
+            make_clock(),
+        )
         outcome = executor.recover_write_ahead_intent(key, complete_snapshot=complete_snapshot)
         write_process_result(
             result_path,

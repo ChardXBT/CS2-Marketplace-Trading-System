@@ -900,8 +900,11 @@ class FakeConnector:
         }
         return external_id
 
-    def create_listing(self, intent: dict[str, Any], outcome: str) -> dict[str, Any]:
+    def _record_mutation(self) -> None:
         self.mutation_count += 1
+
+    def create_listing(self, intent: dict[str, Any], outcome: str) -> dict[str, Any]:
+        self._record_mutation()
         self.calls.append(copy.deepcopy(intent))
         accepted = outcome in {
             "success",
@@ -952,10 +955,88 @@ class FakeConnector:
         return None
 
 
+class DurableFakeConnector(FakeConnector):
+    """Fake connector with synthetic remote state durable across test processes."""
+
+    def __init__(self, directory: Path):
+        super().__init__()
+        self.directory = Path(directory)
+        self.path = self.directory / "remote_state.json"
+        self.process_lock = CrossProcessWriteLock(self.path.with_name(self.path.name + ".lock"))
+
+    def _empty_state(self) -> dict[str, Any]:
+        return {"mutation_count": 0, "next_listing": 1, "remote_listings": {}}
+
+    def _load_state(self) -> dict[str, Any]:
+        if not self.path.exists():
+            return self._empty_state()
+        state = json_loads_fail_closed(self.path.read_text(encoding="utf-8"))
+        if not isinstance(state, dict):
+            raise ValidationError("durable fake connector state must be an object")
+        if not isinstance(state.get("mutation_count"), int) or state["mutation_count"] < 0:
+            raise ValidationError("durable fake connector mutation count must be a non-negative integer")
+        if not isinstance(state.get("next_listing"), int) or state["next_listing"] < 1:
+            raise ValidationError("durable fake connector next listing must be a positive integer")
+        if not isinstance(state.get("remote_listings"), dict):
+            raise ValidationError("durable fake connector listings must be an object")
+        return copy.deepcopy(state)
+
+    def _save_state(self, state: dict[str, Any]) -> None:
+        _atomic_write_json(self.path, state)
+
+    def _record_mutation(self) -> None:
+        super()._record_mutation()
+        with self.process_lock.locked():
+            state = self._load_state()
+            state["mutation_count"] += 1
+            self._save_state(state)
+
+    def _accept_listing(self, intent: dict[str, Any]) -> str:
+        with self.process_lock.locked():
+            state = self._load_state()
+            external_id = f"synthetic-external-write-{state['next_listing']}"
+            state["next_listing"] += 1
+            state["remote_listings"][external_id] = {
+                "external_listing_id": external_id,
+                "marketplace": intent["marketplace"],
+                "account_id": intent["account_id"],
+                "item_id": intent["item_id"],
+                "price_cents": intent.get("price_cents"),
+                "payload": copy.deepcopy(intent["payload"]),
+            }
+            self._save_state(state)
+        return external_id
+
+    def find_listing_for_intent(self, intent: dict[str, Any]) -> dict[str, Any] | None:
+        with self.process_lock.locked():
+            listings = self._load_state()["remote_listings"]
+        for listing in listings.values():
+            if (
+                listing["marketplace"] == intent["marketplace"]
+                and listing["account_id"] == intent["account_id"]
+                and listing["item_id"] == intent["item_id"]
+                and listing["price_cents"] == intent.get("price_cents")
+            ):
+                return copy.deepcopy(listing)
+        return None
+
+    def total_mutation_count(self) -> int:
+        with self.process_lock.locked():
+            return self._load_state()["mutation_count"]
+
+
 @dataclass
 class MutationOutcome:
     status: str
     retry_after_seconds: int = 0
+    reason: str = ""
+
+
+@dataclass
+class RecoveryOutcome:
+    status: str
+    winner: bool
+    row: SaleAttempt | None = None
     reason: str = ""
 
 
@@ -1011,6 +1092,9 @@ class WriteAheadExecutor:
         if crash_at == "before_dispatch":
             raise SimulatedCrash("synthetic crash before dispatch")
 
+        return self._dispatch_recorded_intent(intent, crash_at)
+
+    def _dispatch_recorded_intent(self, intent: dict[str, Any], crash_at: str | None = None) -> MutationOutcome:
         self.intent_store.mark_status(intent["key"], "DISPATCHED")
         try:
             response = self.connector.create_listing(intent, intent.get("outcome", "success"))
@@ -1088,6 +1172,57 @@ class WriteAheadExecutor:
         if intent["status"] == "COMPLETED":
             return "completed"
         return "manual_review_required"
+
+    def recover_write_ahead_intent(self, key: str, complete_snapshot: bool) -> RecoveryOutcome:
+        with self.intent_store.key_lock(key):
+            return self._recover_write_ahead_intent_with_key_lock(key, complete_snapshot)
+
+    def _recover_write_ahead_intent_with_key_lock(self, key: str, complete_snapshot: bool) -> RecoveryOutcome:
+        intent = self.intent_store.get(key)
+        if intent is None:
+            raise ValidationError("missing intent")
+        status = intent.get("status")
+        row_key = "synthetic-attempt-for-" + key
+        if status == "COMPLETED":
+            row = self.state_store.load().get(row_key)
+            if row is None:
+                raise ValidationError("completed intent is missing its committed state row")
+            return RecoveryOutcome("already_completed", winner=False, row=row, reason="already_completed")
+        if intent.get("payload_digest") != intent_payload_hash(intent):
+            self.intent_store.mark_conflict(key, "payload_hash_mismatch")
+            return RecoveryOutcome("manual_recovery_required", winner=False, reason="payload_hash_mismatch")
+
+        if status == "RESPONSE_RECEIVED":
+            row = self._recover_response_received_with_key_lock(key)
+            return RecoveryOutcome("recovered", winner=True, row=row, reason="durable_response_replayed")
+
+        if status in {"DISPATCHED", "AMBIGUOUS"}:
+            if self.connector.find_listing_for_intent(intent) is None:
+                return RecoveryOutcome("not_proven", winner=False, reason="authoritative_observation_absent")
+            row = self._reconcile_dispatched_intent_with_key_lock(key)
+            return RecoveryOutcome("recovered", winner=True, row=row, reason="authoritative_observation")
+
+        if status == "RECORDED":
+            listing = self.connector.find_listing_for_intent(intent)
+            if listing is not None:
+                row = self._write_listing_row(intent, listing["external_listing_id"])
+                self.intent_store.mark_status(key, "COMPLETED", recovered_from="authoritative_observation")
+                return RecoveryOutcome("recovered", winner=True, row=row, reason="authoritative_observation")
+            if not complete_snapshot:
+                return RecoveryOutcome("not_proven", winner=False, reason="complete_snapshot_required")
+            mutation = self._dispatch_recorded_intent(intent)
+            if mutation.status != "completed":
+                return RecoveryOutcome(
+                    "manual_recovery_required",
+                    winner=False,
+                    reason=mutation.reason or mutation.status,
+                )
+            row = self.state_store.load().get(row_key)
+            if row is None:
+                raise ValidationError("completed recovery dispatch is missing its committed state row")
+            return RecoveryOutcome("recovered", winner=True, row=row, reason="proved_absent_and_dispatched")
+
+        return RecoveryOutcome("manual_recovery_required", winner=False, reason=status or "unknown_intent_status")
 
     def recover_response_received(self, key: str) -> SaleAttempt:
         with self.intent_store.key_lock(key):
