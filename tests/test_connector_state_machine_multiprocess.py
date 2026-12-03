@@ -222,7 +222,7 @@ class CrashingPartialBatchRecoveryStore(harness.JsonSaleAttemptStore):
         temporary = self.path.with_name(self.path.name + ".tmp")
         temporary.parent.mkdir(parents=True, exist_ok=True)
         temporary.write_text('{"synthetic-partial-batch-write":', encoding="utf-8")
-        os._exit(0)
+        os._exit(1)
 
 
 def partial_batch_worker(root, worker_index, batch_key, items, succeeded_items):
@@ -273,6 +273,30 @@ def crashing_partial_batch_worker(root, batch_key, items, succeeded_items):
         succeeded_items,
     )
     Path(root, "crash-worker-unexpectedly-completed").write_text("completed", encoding="utf-8")
+
+
+def restarted_partial_batch_worker(root, batch_key, items, succeeded_items):
+    result_path = Path(root) / "partial-batch-restart-result.json"
+    try:
+        store = harness.JsonSaleAttemptStore(Path(root) / "attempts")
+        result = harness.execute_partial_batch_fixture(
+            harness.FakeConnector(),
+            store,
+            make_clock(),
+            batch_key,
+            items,
+            succeeded_items,
+        )
+        write_process_result(
+            result_path,
+            {
+                "status": "ok",
+                "reconciled_items": result.reconciled_items,
+                "unresolved_items": result.unresolved_items,
+            },
+        )
+    except Exception as exc:  # noqa: BLE001 - process results must capture every synthetic failure
+        write_process_result(result_path, {"error": type(exc).__name__, "message": str(exc)})
 
 
 def fork_context(test_case):
@@ -546,21 +570,21 @@ class ConnectorStateMachineMultiprocessTests(unittest.TestCase):
             process.start()
             process.join(PROCESS_JOIN_TIMEOUT_SECONDS)
             self.assertFalse(process.is_alive(), "crashing synthetic batch writer did not finish")
-            self.assertEqual(process.exitcode, 0)
+            self.assertEqual(process.exitcode, 1)
             self.assertFalse((root / "crash-worker-unexpectedly-completed").exists())
 
             restarted_store = harness.JsonSaleAttemptStore(root / "attempts")
             temporary = restarted_store.path.with_name(restarted_store.path.name + ".tmp")
             self.assertEqual(temporary.read_text(encoding="utf-8"), '{"synthetic-partial-batch-write":')
-            result = harness.execute_partial_batch_fixture(
-                harness.FakeConnector(),
-                restarted_store,
-                make_clock(),
-                fixture["key"],
-                fixture["items"],
-                fixture["succeeded_before_transport_error"],
+            restart = ctx.Process(
+                target=restarted_partial_batch_worker,
+                args=(str(root), fixture["key"], fixture["items"], fixture["succeeded_before_transport_error"]),
             )
-            self.assertEqual(result.reconciled_items, fixture["succeeded_before_transport_error"])
+            run_processes(self, [restart])
+            self.assertEqual(restart.exitcode, 0)
+            restart_result = read_process_result(root / "partial-batch-restart-result.json")
+            self.assertEqual(restart_result.get("status"), "ok", restart_result)
+            self.assertEqual(restart_result["reconciled_items"], fixture["succeeded_before_transport_error"])
             rows = restarted_store.load()
             row_key = fixture["key"] + "-row-0"
             self.assertEqual(set(rows), {row_key})

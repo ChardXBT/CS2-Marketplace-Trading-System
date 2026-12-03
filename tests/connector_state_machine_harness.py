@@ -1148,6 +1148,12 @@ def execute_partial_batch_fixture(
             now = format_utc(clock.now())
             for index, item in enumerate(exc.succeeded_items):
                 key = f"{batch_key}-row-{index}"
+                existing = rows.get(key)
+                if existing is not None:
+                    partial_batch_row = any(evidence.get("partial_batch") is True for evidence in existing.evidence)
+                    if not partial_batch_row or existing.item_id != item:
+                        raise ValidationError(f"conflicting partial batch recovery row: {key}")
+                    continue
                 rows[key] = SaleAttempt(
                     key=key,
                     marketplace="synthetic-marketplace",
