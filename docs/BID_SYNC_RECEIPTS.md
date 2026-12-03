@@ -76,7 +76,7 @@ Required fields, with no additional fields:
 - `pages_completed`: non-negative JSON integer no greater than `2^53 - 1`.
 - `terminal_page_complete`: boolean.
 - `rows_observed`: non-negative JSON integer no greater than `2^53 - 1`.
-- `incomplete_reason`: `null` or a non-empty string without control characters and with at most 4,096 characters.
+- `incomplete_reason`: `null` or a string with at least one non-whitespace character and at most 4,096 Unicode characters. It must not contain Unicode general category `Cc` control characters or category `Cf` format characters. The `Cf` rejection includes bidi controls such as U+202A through U+202E and U+2066 through U+2069, zero-width controls such as U+200B and U+2060, and other invisible formatting characters. Ordinary printable Unicode text remains valid.
 
 A complete scan requires `terminal_page_complete: true` and
 `incomplete_reason: null`. A partial scan is valid evidence, but consumers must
@@ -147,7 +147,7 @@ Consumers evaluate receipts as an append-only stream:
 3. The same `(run_id, attempt)` with any payload difference is a conflicting duplicate. The conflict fails closed and the later payload is not accepted.
 4. A different attempt is a different run even when `run_id` is the same.
 5. `schema_version` other than `bid-sync-receipt/1` is `unsupported_schema_version`. A consumer must not inspect unknown-version fields, infer meaning from them, or treat the receipt as partial evidence.
-6. Invalid JSON, duplicate JSON object keys, missing fields, nulls in required typed positions, booleans in integer positions, negative values, values above the JSON safe integer limit, unexpected fields, duplicate artifact paths, mismatched artifact identities and non-UTC timestamps all fail closed.
+6. Invalid JSON, duplicate JSON object keys, missing fields, nulls in required typed positions, booleans in integer positions, negative values, values above the JSON safe integer limit, unexpected fields, duplicate artifact paths, mismatched artifact identities, Unicode control or format characters in `incomplete_reason`, and non-UTC timestamps all fail closed.
 
 Canonical comparison for exact duplicates uses JSON object keys sorted
 recursively, UTF-8, no insignificant whitespace, and the shortest non-ASCII
@@ -180,7 +180,7 @@ The synthetic fixture matrix covers:
 - exact duplicate run receipt as idempotent;
 - conflicting duplicate run receipt as fail-closed;
 - unknown receipt version as fail-closed;
-- empty artifact lists, malformed and deeply nested JSON, duplicate JSON object keys, missing and null fields, wrong types, zero, negative and huge integers, unicode and empty identity strings, out-of-order duplicate ingestion, timezone offsets, artifact path/run mismatch, duplicate artifact paths, uppercase digests, and closed-schema extra fields.
+- empty artifact lists, malformed and deeply nested JSON, duplicate JSON object keys, missing and null fields, wrong types, zero, negative and huge integers, unicode and empty identity strings, ordinary Unicode incomplete reasons, empty and boundary-length incomplete reasons, Unicode `Cc` controls, bidi and zero-width `Cf` controls, out-of-order duplicate ingestion, timezone offsets, artifact path/run mismatch, duplicate artifact paths, uppercase digests, and closed-schema extra fields.
 
 ## Remaining public-schema gap and falsifiable next experiment
 

@@ -212,6 +212,8 @@ def validate_receipt(receipt: Any) -> dict[str, Any]:
                 )
             elif any(unicodedata.category(char) == "Cc" for char in incomplete_reason):
                 _error(errors, "control_character", "$.scan.incomplete_reason", "must not contain control characters")
+            elif any(unicodedata.category(char) == "Cf" for char in incomplete_reason):
+                _error(errors, "format_character", "$.scan.incomplete_reason", "must not contain Unicode format characters")
         if status == "complete":
             if terminal_page_complete is not True or incomplete_reason is not None:
                 _error(
