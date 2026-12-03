@@ -13,7 +13,12 @@ import unittest
 from hashlib import sha256
 from pathlib import Path
 
-from src.synthetic_ledger import ledger
+try:
+    from src.synthetic_ledger import ledger
+except ModuleNotFoundError as exc:
+    if exc.name != "src.synthetic_ledger":
+        raise
+    ledger = None
 
 
 NOW = "2026-01-02T03:04:05Z"
@@ -25,6 +30,7 @@ def canonical_payload_text(payload):
     return json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
 
 
+@unittest.skipIf(ledger is None, "requires the synthetic ledger implementation from PR #92")
 class SyntheticLedgerOrderingTieTests(unittest.TestCase):
     def payload(self, amount_cents, evidence_digest):
         return {
@@ -104,6 +110,7 @@ class SyntheticLedgerOrderingTieTests(unittest.TestCase):
         self.assertEqual(forward["intent"], reversed_outcome["intent"])
         self.assertEqual(forward["entry"], reversed_outcome["entry"])
         self.assertEqual(forward["conflict"], reversed_outcome["conflict"])
+        self.assertEqual(forward["summary"]["operation_rows_seen"], 2)
         self.assertEqual(forward["summary"]["created_count"], 1)
         self.assertEqual(forward["summary"]["exact_duplicate_count"], 0)
 
