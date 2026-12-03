@@ -160,6 +160,14 @@ class PrivateLogBoundsTests(unittest.TestCase):
         self.assertTrue(redacted.startswith("prefix "))
         self.assertTrue(redacted.endswith(" suffix"))
 
+
+    def test_workflow_prefix_is_redacted_before_output(self):
+        secret = "prefix-secret-value"
+        env = {**ENV, "RUN_URL": f"https://example.invalid/{secret}", "CSFLOAT_API_KEY": secret}
+        report = report_from_text("safe log", env)
+        self.assertNotIn(secret, report)
+        self.assertIn("[REDACTED]", report)
+
     def test_reader_uses_fixed_size_chunks_and_bounded_retention(self):
         text = ("abcdefgh" * 30_000) + "end"
         with tempfile.TemporaryDirectory() as tmpdir:

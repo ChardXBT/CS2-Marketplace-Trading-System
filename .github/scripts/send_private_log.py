@@ -250,16 +250,28 @@ def read_log_bounded(
         raise ValueError("chunk_size must be positive")
     decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
     redactor = StreamingRedactor(environment)
-    retained = BoundedLogBuilder()
+    raw_retained = BoundedLogBuilder()
+    redacted_retained = BoundedLogBuilder()
     with open(log_path, "rb") as handle:
         while True:
             chunk = handle.read(chunk_size)
             if not chunk:
                 break
-            retained.append(redactor.feed(decoder.decode(chunk)))
-        retained.append(redactor.feed(decoder.decode(b"", final=True)))
-        retained.append(redactor.finish())
-    return retained.finish()
+            decoded = decoder.decode(chunk)
+            raw_retained.append(decoded)
+            redacted_retained.append(redactor.feed(decoded))
+        decoded = decoder.decode(b"", final=True)
+        raw_retained.append(decoded)
+        redacted_retained.append(redactor.feed(decoded))
+        redacted_retained.append(redactor.finish())
+
+    raw = raw_retained.finish()
+    if raw.total_chars <= MAX_LOG_CHARS:
+        # Preserve the original whole-string redaction semantics whenever the
+        # retained budget already covers the input. The streaming path is only
+        # for inputs whose unredacted middle cannot be held in memory.
+        return bounded_log_from_text(redact_secrets(raw.complete_text(), environment))
+    return redacted_retained.finish()
 
 
 def omission_marker(omitted: int) -> str:
@@ -318,7 +330,7 @@ def prepare_log_text(bounded: BoundedLog, environment: dict[str, str] | None = N
         f"checkpoint={env.get('CHECKPOINT_OUTCOME', 'unknown')}"
     )
     run_url = env.get("RUN_URL", "")
-    prefix = f"[WORKFLOW STATUS] {status}\n[RUN] {run_url}\n\n"
+    prefix = redact_secrets(f"[WORKFLOW STATUS] {status}\n[RUN] {run_url}\n\n", env)
     combined = prepend_log_text(prefix, bounded)
     return truncate_bounded_log(combined).replace("```", "'''")
 
