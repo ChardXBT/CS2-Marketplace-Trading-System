@@ -41,4 +41,5 @@ docs/images/** !filter !diff
 # must remain reviewable on GitHub.
 /tests/connector_state_machine_harness.py !filter !diff
 /tests/test_connector_state_machine_matrix.py !filter !diff
+/tests/test_connector_state_machine_multiprocess.py !filter !diff
 /tests/fixtures/connector_state_machine/** !filter !diff
