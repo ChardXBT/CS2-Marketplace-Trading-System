@@ -276,6 +276,25 @@ class UnittestCountCliTests(unittest.TestCase):
             self.assertEqual(stdout.getvalue(), "")
             self.assertNotIn("private-detail", stderr.getvalue())
 
+    def test_unreadable_non_file_log_fails_closed_without_details_or_path(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            unreadable_path = Path(temporary_directory) / "private.log"
+            unreadable_path.mkdir()
+            private_detail = "PRIVATE_UNREADABLE_DIRECTORY_CONTENT_test_secret_strategy"
+            (unreadable_path / "nested.log").write_text(private_detail, encoding="utf-8")
+            stdout = io.StringIO()
+            stderr = io.StringIO()
+            with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                result = counter.main([str(unreadable_path)])
+            self.assertNotEqual(result, 0)
+            self.assertEqual(stdout.getvalue(), "")
+            self.assertEqual(
+                stderr.getvalue(),
+                "Unit test counts unavailable: private unittest log is unreadable\n",
+            )
+            self.assertNotIn(str(unreadable_path), stderr.getvalue())
+            self.assertNotIn(private_detail, stderr.getvalue())
+
     def test_cli_fails_closed_without_echoing_malformed_private_text(self):
         secret_detail = "partial private traceback test_secret_strategy"
         result, stdout, stderr = self.run_cli(secret_detail + "\nRan 2 tests in 0.001s\n")
@@ -334,7 +353,9 @@ class WorkflowShellHarnessTests(unittest.TestCase):
             "elif mutation == 'missing':\n"
             "    os.unlink(log_path)\n"
             "elif mutation == 'unreadable':\n"
-            "    os.chmod(log_path, 0)\n"
+            "    preserved_log_path = log_path + '.contents'\n"
+            "    os.replace(log_path, preserved_log_path)\n"
+            "    os.mkdir(log_path)\n"
             "elif mutation == 'invalid-utf8':\n"
             "    with open(log_path, 'wb') as stream:\n"
             "        stream.write(b'\\xff\\xfePRIVATE_INVALID_UTF8_DETAIL_test_secret_strategy')\n"
@@ -386,8 +407,15 @@ class WorkflowShellHarnessTests(unittest.TestCase):
                 timeout=20,
                 check=False,
             )
+            result.private_log_is_directory = private_log_path.is_dir()
             private_log = None
-            if private_log_path.exists():
+            if private_log_path.is_dir():
+                preserved_log_path = private_log_path.with_name(
+                    private_log_path.name + ".contents"
+                )
+                if preserved_log_path.exists():
+                    private_log = preserved_log_path.read_bytes()
+            elif private_log_path.exists():
                 mode = private_log_path.stat().st_mode
                 if not mode & 0o400:
                     private_log_path.chmod(mode | 0o400)
@@ -561,6 +589,7 @@ class WorkflowShellHarnessTests(unittest.TestCase):
             self.unreadable_stderr,
             (private_detail, "test_unreadable_private_name"),
         )
+        self.assertTrue(result.private_log_is_directory)
         self.assertNotIn("Unit test counts:", result.stdout)
 
     def test_invalid_utf8_private_log_fails_closed_without_private_details(self):
