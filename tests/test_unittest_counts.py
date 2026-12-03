@@ -426,7 +426,7 @@ class WorkflowShellHarnessTests(unittest.TestCase):
             f"    def test_error(self): raise RuntimeError({private_detail!r})\n"
             "    def test_passing(self): pass\n"
         )
-        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.returncode, 1)
         self.assertEqual(
             result.stdout,
             "Unit test counts: run=3 failures=1 errors=1 skipped=0\n"
@@ -468,7 +468,7 @@ class WorkflowShellHarnessTests(unittest.TestCase):
             "    def test_one(self): pass\n",
             mutation="malformed-trailing",
         )
-        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.returncode, 1)
         self.assertEqual(result.stdout, self.counts_unavailable_annotation)
         self.assertEqual(result.stderr, self.malformed_stderr)
         self.assertIn("PRIVATE_MALFORMED_TRAILING_DETAIL", private_log)
@@ -482,7 +482,7 @@ class WorkflowShellHarnessTests(unittest.TestCase):
             "    def test_one(self): pass\n",
             mutation="partial",
         )
-        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.returncode, 1)
         self.assertEqual(result.stdout, self.counts_unavailable_annotation)
         self.assertEqual(result.stderr, self.malformed_stderr)
         self.assertEqual(private_log, "PRIVATE_PARTIAL_DETAIL\nRan 2 tests in 0.001s\n")
@@ -496,7 +496,7 @@ class WorkflowShellHarnessTests(unittest.TestCase):
             "    def test_one(self): pass\n",
             mutation="empty",
         )
-        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.returncode, 1)
         self.assertEqual(result.stdout, self.counts_unavailable_annotation)
         self.assertEqual(result.stderr, self.malformed_stderr)
         self.assertEqual(private_log, "")
