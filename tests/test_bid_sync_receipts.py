@@ -299,11 +299,45 @@ class BidSyncReceiptContractTests(unittest.TestCase):
         receipt["scan"]["incomplete_reason"] = "x" * 4097
         self.assert_invalid(receipt, "out_of_range")
 
+    def test_incomplete_reason_accepts_ordinary_unicode_text(self):
+        receipt = load_fixture("partial_page.json")
+        receipt["scan"]["incomplete_reason"] = "partial page: café 日本語 العربية emoji 🧪 combining e\u0301"
+        self.assertTrue(validate_receipt(receipt)["valid"])
+
+    def test_incomplete_reason_rejects_empty_and_whitespace_only_strings(self):
+        for reason in ("", "   "):
+            receipt = load_fixture("partial_page.json")
+            receipt["scan"]["incomplete_reason"] = reason
+            self.assert_invalid(receipt, "empty_incomplete_reason")
+
+    def test_incomplete_reason_boundary_length_is_enforced_in_characters(self):
+        receipt = load_fixture("partial_page.json")
+        receipt["scan"]["incomplete_reason"] = "é" * 4096
+        self.assertTrue(validate_receipt(receipt)["valid"])
+        receipt["scan"]["incomplete_reason"] = "é" * 4097
+        self.assert_invalid(receipt, "out_of_range")
+
     def test_incomplete_reason_rejects_all_unicode_control_characters(self):
         for control in ("\x00", "\x1f", "\x7f", "\x85", "\u009f"):
             receipt = load_fixture("partial_page.json")
             receipt["scan"]["incomplete_reason"] = f"partial{control}page"
             self.assert_invalid(receipt, "control_character")
+
+    def test_incomplete_reason_rejects_bidi_format_controls(self):
+        bidi_controls = [chr(codepoint) for codepoint in range(0x202A, 0x202F)]
+        bidi_controls.extend(chr(codepoint) for codepoint in range(0x2066, 0x206A))
+        for control in bidi_controls:
+            with self.subTest(codepoint=f"U+{ord(control):04X}"):
+                receipt = load_fixture("partial_page.json")
+                receipt["scan"]["incomplete_reason"] = f"partial{control}page"
+                self.assert_invalid(receipt, "format_character")
+
+    def test_incomplete_reason_rejects_zero_width_and_other_format_controls(self):
+        for control in ("\u00ad", "\u0600", "\u200b", "\u200c", "\u200d", "\u2060", "\ufeff"):
+            with self.subTest(codepoint=f"U+{ord(control):04X}"):
+                receipt = load_fixture("partial_page.json")
+                receipt["scan"]["incomplete_reason"] = f"partial{control}page"
+                self.assert_invalid(receipt, "format_character")
 
     def test_null_and_nonobject_receipts_fail_closed(self):
         for value in (None, [], "bid-sync-receipt/1", 0):
@@ -354,6 +388,10 @@ class BidSyncReceiptContractTests(unittest.TestCase):
             "duplicate",
             "unsupported_schema_version",
             "souvenir",
+            "Cf",
+            "bidi",
+            "zero-width",
+            "4,096",
         ):
             self.assertIn(required, doc)
 
