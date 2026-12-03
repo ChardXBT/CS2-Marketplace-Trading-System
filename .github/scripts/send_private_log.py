@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import codecs
 import os
 import re
 import time
@@ -15,7 +14,9 @@ import requests
 MAX_LOG_CHARS = 54_000
 HEAD_LOG_CHARS = 9_000
 TAIL_LOG_CHARS = MAX_LOG_CHARS - HEAD_LOG_CHARS
-LOG_READ_CHUNK_BYTES = 64 * 1024
+LOG_READ_CHUNK_CHARS = 64 * 1024
+# Backward-compatible name for the fixed ingestion chunk budget.
+LOG_READ_CHUNK_BYTES = LOG_READ_CHUNK_CHARS
 # Discord webhook tokens are far shorter than this in practice. The bound keeps
 # streaming redaction memory fixed while token-continuation state handles any
 # additional token characters without buffering them.
@@ -243,26 +244,21 @@ def bounded_log_from_text(text: str) -> BoundedLog:
 def read_log_bounded(
     log_path: str,
     environment: dict[str, str] | None = None,
-    chunk_size: int = LOG_READ_CHUNK_BYTES,
+    chunk_size: int = LOG_READ_CHUNK_CHARS,
 ) -> BoundedLog:
     """Read, redact, count, and retain a UTF-8 log in bounded memory."""
     if chunk_size <= 0:
         raise ValueError("chunk_size must be positive")
-    decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
     redactor = StreamingRedactor(environment)
     raw_retained = BoundedLogBuilder()
     redacted_retained = BoundedLogBuilder()
-    with open(log_path, "rb") as handle:
+    with open(log_path, "r", encoding="utf-8", errors="replace") as handle:
         while True:
-            chunk = handle.read(chunk_size)
-            if not chunk:
+            decoded = handle.read(chunk_size)
+            if not decoded:
                 break
-            decoded = decoder.decode(chunk)
             raw_retained.append(decoded)
             redacted_retained.append(redactor.feed(decoded))
-        decoded = decoder.decode(b"", final=True)
-        raw_retained.append(decoded)
-        redacted_retained.append(redactor.feed(decoded))
         redacted_retained.append(redactor.finish())
 
     raw = raw_retained.finish()

@@ -147,6 +147,15 @@ class PrivateLogBoundsTests(unittest.TestCase):
         self.assertEqual(bounded.total_chars, len(expected))
         self.assertEqual(bounded.complete_text(), expected)
 
+
+    def test_text_mode_preserves_universal_newline_semantics(self):
+        payload = b"one\r\ntwo\rthree\n"
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = Path(tmpdir) / "newlines.log"
+            path.write_bytes(payload)
+            bounded = send_private_log.read_log_bounded(path, environment={}, chunk_size=4)
+        self.assertEqual(bounded.complete_text(), "one\ntwo\nthree\n")
+
     def test_discord_webhook_redaction_survives_read_chunk_boundaries(self):
         webhook = "https://discord.com/api/webhooks/123456789012345678/token.value_-"
         text = "prefix " + webhook + " suffix"
@@ -193,7 +202,7 @@ class PrivateLogBoundsTests(unittest.TestCase):
 
             def tracking_open(file, mode="r", *args, **kwargs):
                 wrapped = real_open(file, mode, *args, **kwargs)
-                if Path(file) == path and "rb" in mode:
+                if Path(file) == path and "r" in mode and "b" not in mode:
                     return TrackingReader(wrapped)
                 return wrapped
 
