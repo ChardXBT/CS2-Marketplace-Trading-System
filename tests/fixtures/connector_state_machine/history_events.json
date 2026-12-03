@@ -1,0 +1,21 @@
+{
+  "schema_version": "connector-state-machine-fixtures/1",
+  "manual_out_of_band_sale": {
+    "history_id": "synthetic-history-001",
+    "external_trade_id": "synthetic-external-trade-001",
+    "marketplace": "synthetic-marketplace",
+    "account_id": "synthetic-account-001",
+    "item_id": "synthetic-item-001",
+    "amount_cents": 1000,
+    "completed_at": "2026-01-02T03:04:05Z"
+  },
+  "conflicting_sale": {
+    "history_id": "synthetic-history-001-conflict",
+    "external_trade_id": "synthetic-external-trade-001",
+    "marketplace": "synthetic-marketplace",
+    "account_id": "synthetic-account-001",
+    "item_id": "synthetic-item-002",
+    "amount_cents": 1001,
+    "completed_at": "2026-01-02T03:05:05Z"
+  }
+}
