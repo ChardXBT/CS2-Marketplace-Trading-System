@@ -324,8 +324,17 @@ class BidSyncReceiptContractTests(unittest.TestCase):
             self.assert_invalid(receipt, "control_character")
 
     def test_incomplete_reason_rejects_bidi_format_controls(self):
-        bidi_controls = [chr(codepoint) for codepoint in range(0x202A, 0x202F)]
-        bidi_controls.extend(chr(codepoint) for codepoint in range(0x2066, 0x206A))
+        bidi_controls = (
+            "\u202a",
+            "\u202b",
+            "\u202c",
+            "\u202d",
+            "\u202e",
+            "\u2066",
+            "\u2067",
+            "\u2068",
+            "\u2069",
+        )
         for control in bidi_controls:
             with self.subTest(codepoint=f"U+{ord(control):04X}"):
                 receipt = load_fixture("partial_page.json")
