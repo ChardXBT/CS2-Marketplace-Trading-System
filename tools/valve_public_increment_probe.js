@@ -1,9 +1,10 @@
 'use strict';
 
 /*
- * Offline probe for Valve's public economy_common.js no-cap inversion path.
+ * Offline probe for Valve's public economy_common.js inversion paths.
  * The input file must already have been fetched separately; this script performs
- * no network access and uses only synthetic integer minor-unit totals.
+ * no network access and uses only synthetic integer minor-unit totals. Positive
+ * fee caps are synthetic fixtures and do not represent real provider cap values.
  */
 
 const crypto = require('crypto');
@@ -21,14 +22,26 @@ const context = { console, Math, parseInt, parseFloat, isNaN };
 vm.createContext(context);
 vm.runInContext(source, context, { filename: sourcePath });
 
-const publisherFee = { fee_rate: 0.10, fee_cap: 0 };
-const platformFee = { fee_rate: 0.05, fee_cap: 0 };
 const marketMinimum = 1;
 const totalLo = 3;
 const totalHi = 10000;
 const systematicIncrements = Array.from({ length: 100 }, (_, index) => index + 2);
 const oversizeIncrements = [200, 500, 1000, 5000, 10000];
 const increments = systematicIncrements.concat(oversizeIncrements);
+
+function capScenarios(increment) {
+  return [
+    ['uncapped-control', 0, 0],
+    ['publisher-cap-1', 1, 0],
+    ['platform-cap-1', 0, 1],
+    ['both-caps-1', 1, 1],
+    ['publisher-cap-increment', increment, 0],
+    ['platform-cap-increment', 0, increment],
+    ['both-caps-increment', increment, increment],
+    ['publisher-cap-i-platform-cap-i-plus-1', increment, increment + 1],
+    ['publisher-cap-i-plus-1-platform-cap-i', increment + 1, increment],
+  ].map(([name, publisherCap, platformCap]) => ({ name, publisherCap, platformCap }));
+}
 
 function wallet(increment) {
   return {
@@ -37,14 +50,29 @@ function wallet(increment) {
   };
 }
 
-function forward(base, increment) {
+function fees(publisherCap, platformCap) {
+  return {
+    publisherFee: { fee_rate: 0.10, fee_cap: publisherCap },
+    platformFee: { fee_rate: 0.05, fee_cap: platformCap },
+  };
+}
+
+function forward(base, increment, publisherFee, platformFee) {
   return context.GetPurchasePrice(base, publisherFee, platformFee, wallet(increment));
 }
 
-// Instrumented copy of the no-cap path in GetListingPriceFromTotal. Every
-// candidate is compared with the actual public function below; the copy exists
-// only to expose termination and correction-step counts.
-function instrumentedInverse(total, increment) {
+function branchName(publisherCapped, platformCapped) {
+  if (publisherCapped && platformCapped) return 'both_capped';
+  if (publisherCapped) return 'publisher_only';
+  if (platformCapped) return 'platform_only';
+  return 'uncapped';
+}
+
+// Instrumented copy of GetListingPriceFromTotal. Every candidate is compared
+// with the actual public function below; the copy exists only to expose
+// termination, initial branch, and correction-step counts.
+function instrumentedInverse(total, increment, publisherCap, platformCap) {
+  const { publisherFee, platformFee } = fees(publisherCap, platformCap);
   const rgWallet = wallet(increment);
   const nIncrement = parseInt(rgWallet['wallet_currency_increment'] ?? 1);
   const nFloor = parseInt(rgWallet['wallet_market_minimum'] ?? 1);
@@ -60,6 +88,7 @@ function instrumentedInverse(total, increment) {
   let platformFeeMax = (nPlatformCap > 0 && platformFeeValue >= nPlatformCap);
   let publisherFeeValue = context.CalculateSingleFee(base, fPubRate, nPubCap, rgWallet);
   let publisherFeeMax = (nPubCap > 0 && publisherFeeValue >= nPubCap);
+  const initialBranch = branchName(publisherFeeMax, platformFeeMax);
 
   if (platformFeeMax !== publisherFeeMax) {
     if (platformFeeMax) {
@@ -102,9 +131,10 @@ function instrumentedInverse(total, increment) {
     candidate,
     correctionSteps,
     termination,
+    initialBranch,
     initialGuess,
     sequence,
-    forward: forward(candidate, increment),
+    forward: forward(candidate, increment, publisherFee, platformFee),
   };
 }
 
@@ -117,13 +147,29 @@ function emptyCounts() {
     overshot_breaks: 0,
     loop_exhaustions: 0,
     max_correction_steps: 0,
+    noncanonical_exact_candidates: 0,
   };
 }
 
-function addCase(target, probe) {
+function emptyBranchCounts() {
+  return {
+    uncapped: 0,
+    publisher_only: 0,
+    platform_only: 0,
+    both_capped: 0,
+  };
+}
+
+function addCase(target, probe, increment) {
   target.cases += 1;
-  if (probe.forward === probe.total) target.verified_exact += 1;
-  else target.verify_failed += 1;
+  if (probe.forward === probe.total) {
+    target.verified_exact += 1;
+    if (probe.candidate !== marketMinimum && probe.candidate % increment !== 0) {
+      target.noncanonical_exact_candidates += 1;
+    }
+  } else {
+    target.verify_failed += 1;
+  }
   if (probe.termination === 'exact') target.exact_terminations += 1;
   else if (probe.termination === 'overshot_break') target.overshot_breaks += 1;
   else target.loop_exhaustions += 1;
@@ -132,45 +178,81 @@ function addCase(target, probe) {
 
 const aggregate = emptyCounts();
 aggregate.instrumented_candidate_mismatches = 0;
+const branchAggregate = emptyBranchCounts();
 const stepDistribution = {};
-const perIncrement = {};
 const examples = {};
 const namedExamples = [];
+const scenarioAggregates = {};
 let firstMismatch = null;
 
+const namedKeys = new Set([
+  '10:31:0:1',
+  '10:51:1:0',
+  '10:32:1:1',
+  '2:42:1:0',
+  '2:34:3:2',
+  '39:79:39:39',
+  '11:419:0:1',
+]);
+
 for (const increment of increments) {
-  const incrementCounts = emptyCounts();
-  for (let total = totalLo; total <= totalHi; total++) {
-    const actual = context.GetListingPriceFromTotal(total, publisherFee, platformFee, wallet(increment));
-    const probe = { total, ...instrumentedInverse(total, increment) };
-    if (actual !== probe.candidate) {
-      aggregate.instrumented_candidate_mismatches += 1;
-      if (!firstMismatch) {
-        firstMismatch = { increment, total, actual, instrumented: probe.candidate };
+  for (const scenario of capScenarios(increment)) {
+    const scenarioCounts = emptyCounts();
+    const scenarioBranches = emptyBranchCounts();
+    const { publisherFee, platformFee } = fees(scenario.publisherCap, scenario.platformCap);
+    for (let total = totalLo; total <= totalHi; total++) {
+      const actual = context.GetListingPriceFromTotal(
+        total,
+        publisherFee,
+        platformFee,
+        wallet(increment),
+      );
+      const probe = { total, ...instrumentedInverse(total, increment, scenario.publisherCap, scenario.platformCap) };
+      if (actual !== probe.candidate) {
+        aggregate.instrumented_candidate_mismatches += 1;
+        if (!firstMismatch) {
+          firstMismatch = {
+            increment,
+            total,
+            scenario: scenario.name,
+            actual,
+            instrumented: probe.candidate,
+          };
+        }
+      }
+      addCase(scenarioCounts, probe, increment);
+      addCase(aggregate, probe, increment);
+      scenarioBranches[probe.initialBranch] += 1;
+      branchAggregate[probe.initialBranch] += 1;
+      stepDistribution[probe.correctionSteps] = (stepDistribution[probe.correctionSteps] || 0) + 1;
+      if (!examples[probe.termination]) {
+        examples[probe.termination] = { increment, scenario: scenario.name, ...probe };
+      }
+      if (namedKeys.has(`${increment}:${total}:${scenario.publisherCap}:${scenario.platformCap}`)) {
+        namedExamples.push({
+          increment,
+          total,
+          scenario: scenario.name,
+          publisher_cap: scenario.publisherCap,
+          platform_cap: scenario.platformCap,
+          ...probe,
+        });
       }
     }
-    addCase(incrementCounts, probe);
-    addCase(aggregate, probe);
-    stepDistribution[probe.correctionSteps] = (stepDistribution[probe.correctionSteps] || 0) + 1;
-    if (!examples[probe.termination]) {
-      examples[probe.termination] = { increment, ...probe };
-    }
-    if ((increment === 2 && total === 82) || ([40, 100, 1000].includes(increment) && total === 3 * increment)) {
-      namedExamples.push({
-        increment,
-        total,
-        increment_base_forward: forward(increment, increment),
-        ...probe,
-      });
-    }
+    scenarioAggregates[`${increment}:${scenario.name}`] = {
+      ...scenarioCounts,
+      initial_branches: scenarioBranches,
+    };
   }
-  perIncrement[increment] = incrementCounts;
 }
 
-const selectedKeys = [
-  '2', '3', '4', '5', '10', '20', '39', '40',
-  '50', '100', '101', '200', '500', '1000', '5000', '10000',
-];
+const selectedKeys = [];
+for (const increment of [2, 3, 10, 20, 39, 40, 100, 1000]) {
+  for (const scenario of capScenarios(increment)) {
+    selectedKeys.push(`${increment}:${scenario.name}`);
+  }
+}
+
 const result = {
   source_sha256: crypto.createHash('sha256').update(source).digest('hex'),
   source_bytes: Buffer.byteLength(source),
@@ -182,13 +264,15 @@ const result = {
     market_minimum: marketMinimum,
     publisher_fee_rate: 0.10,
     platform_fee_rate: 0.05,
-    caps: 'none',
+    cap_scenarios: capScenarios(2).map((scenario) => scenario.name),
+    caps: 'synthetic positive fixtures plus uncapped control; no real provider values',
   },
   aggregate,
+  initial_branches: branchAggregate,
   step_distribution: stepDistribution,
   termination_examples: examples,
   named_examples: namedExamples,
-  per_increment_selected: Object.fromEntries(selectedKeys.map((key) => [key, perIncrement[key]])),
+  per_scenario_selected: Object.fromEntries(selectedKeys.map((key) => [key, scenarioAggregates[key]])),
   first_mismatch: firstMismatch,
 };
 

@@ -145,6 +145,113 @@ class ValveIncrementInversionTests(unittest.TestCase):
         self.assertFalse(js_result.exact)
         self.assertFalse(exact_result.exact)
 
+    def test_platform_only_cap_branch_has_named_reachable_miss(self):
+        tool = self.tool
+        self.assertEqual(tool.purchase_price_exact(20, 10, publisher_cap=0, platform_cap=1), 31)
+        result = tool.inverse_exact(31, 10, publisher_cap=0, platform_cap=1)
+        self.assertEqual(result.initial_branch, "platform_only")
+        self.assertEqual(result.sequence, ((27, 41),))
+        self.assertEqual(result.termination, "overshot_break")
+        self.assertEqual(result.candidate, 17)
+        self.assertEqual(result.forward_total, 22)
+        self.assertFalse(result.exact)
+
+    def test_publisher_only_cap_branch_has_named_reachable_miss(self):
+        tool = self.tool
+        self.assertEqual(tool.purchase_price_exact(40, 10, publisher_cap=1, platform_cap=0), 51)
+        result = tool.inverse_exact(51, 10, publisher_cap=1, platform_cap=0)
+        self.assertEqual(result.initial_branch, "publisher_only")
+        self.assertEqual(result.sequence, ((47, 61),))
+        self.assertEqual(result.termination, "overshot_break")
+        self.assertEqual(result.candidate, 37)
+        self.assertEqual(result.forward_total, 42)
+        self.assertFalse(result.exact)
+
+    def test_both_capped_branch_has_named_exact_example(self):
+        result = self.tool.inverse_exact(32, 10, publisher_cap=1, platform_cap=1)
+        self.assertEqual(result.initial_branch, "both_capped")
+        self.assertEqual(result.sequence, ((30, 32),))
+        self.assertEqual(result.termination, "exact")
+        self.assertEqual(result.candidate, 30)
+        self.assertEqual(result.forward_total, 32)
+        self.assertTrue(result.exact)
+
+    def test_cap_branch_can_forward_verify_at_noncanonical_base(self):
+        tool = self.tool
+        reachable = tool.forward_reachability_exact(2, publisher_cap=1, platform_cap=0)
+        self.assertNotIn(42, reachable)
+        result = tool.inverse_exact(42, 2, publisher_cap=1, platform_cap=0)
+        self.assertEqual(result.initial_branch, "publisher_only")
+        self.assertEqual(result.candidate, 39)
+        self.assertNotEqual(result.candidate % 2, 0)
+        self.assertEqual(result.sequence, ((39, 42),))
+        self.assertEqual(result.forward_total, 42)
+        self.assertTrue(result.exact)
+
+    def test_mixed_increment_plus_one_caps_have_named_reachable_miss(self):
+        tool = self.tool
+        self.assertEqual(tool.purchase_price_exact(30, 2, publisher_cap=3, platform_cap=2), 34)
+        result = tool.inverse_exact(34, 2, publisher_cap=3, platform_cap=2)
+        self.assertEqual(result.initial_branch, "publisher_only")
+        self.assertEqual(result.sequence, ((29, 33), (31, 36)))
+        self.assertEqual(result.termination, "overshot_break")
+        self.assertEqual(result.correction_steps, 1)
+        self.assertEqual(result.candidate, 29)
+        self.assertEqual(result.forward_total, 33)
+        self.assertFalse(result.exact)
+
+    def test_javascript_float_division_changes_exactness_in_platform_cap_branch(self):
+        tool = self.tool
+        exact_result = tool.inverse_exact(419, 11, publisher_cap=0, platform_cap=1)
+        js_result = tool.inverse_javascript_shaped(419, 11, publisher_cap=0, platform_cap=1)
+        self.assertEqual(exact_result.candidate, 380)
+        self.assertEqual(exact_result.forward_total, 419)
+        self.assertTrue(exact_result.exact)
+        self.assertEqual(js_result.candidate, 379)
+        self.assertEqual(js_result.forward_total, 408)
+        self.assertFalse(js_result.exact)
+
+    def test_both_caps_can_recalculate_through_negative_base_before_exact_hit(self):
+        result = self.tool.inverse_exact(42, 40, publisher_cap=40, platform_cap=40)
+        self.assertEqual(result.initial_branch, "both_capped")
+        self.assertEqual(result.sequence, ((-38, 3), (2, 42)))
+        self.assertEqual(result.termination, "exact")
+        self.assertEqual(result.correction_steps, 1)
+        self.assertEqual(result.candidate, 2)
+        self.assertEqual(result.forward_total, 42)
+        self.assertTrue(result.exact)
+
+    def test_zero_and_negative_caps_follow_the_uncapped_fee_path(self):
+        tool = self.tool
+        uncapped = tool.inverse_exact(120, 40)
+        zero_caps = tool.inverse_exact(120, 40, publisher_cap=0, platform_cap=0)
+        negative_caps = tool.inverse_exact(120, 40, publisher_cap=-1, platform_cap=-10)
+        for capped in (zero_caps, negative_caps):
+            self.assertEqual(capped.initial_guess, uncapped.initial_guess)
+            self.assertEqual(capped.sequence, uncapped.sequence)
+            self.assertEqual(capped.candidate, uncapped.candidate)
+            self.assertEqual(capped.forward_total, uncapped.forward_total)
+            self.assertEqual(capped.termination, uncapped.termination)
+            self.assertEqual(capped.initial_branch, "uncapped")
+
+    def test_increment_40_cap_scenario_enumeration_covers_all_branch_states(self):
+        summary = self.tool.summarize_cap_scenarios_exact((40,))
+        self.assertEqual(summary["cases"], 89982)
+        self.assertEqual(summary["forward_reachable"], 2143)
+        self.assertEqual(summary["inverse_verify_exact"], 2210)
+        self.assertEqual(summary["unreachable_but_inverse_exact"], 74)
+        self.assertEqual(summary["reachable_but_inverse_failed"], 7)
+        self.assertEqual(
+            summary["initial_branches"],
+            {
+                "uncapped": 10003,
+                "publisher_only": 21348,
+                "platform_only": 20658,
+                "both_capped": 37973,
+            },
+        )
+        self.assertEqual(summary["termination"]["loop_exhaustion"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

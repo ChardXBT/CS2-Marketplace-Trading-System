@@ -1,9 +1,10 @@
-"""Offline Valve-style no-cap inversion probes for synthetic price increments.
+"""Offline Valve-style inversion probes for synthetic price increments and caps.
 
 This module uses only integer minor units, Python IEEE-754 doubles where a
 JavaScript-shaped comparison is explicitly requested, and exact rational
 arithmetic elsewhere. It has no marketplace, network, credential, or runtime
-pricing dependencies.
+pricing dependencies. Cap values in this module are synthetic fixtures; they do
+not represent or imply real provider cap values.
 """
 
 from dataclasses import asdict, dataclass
@@ -19,12 +20,22 @@ TOTAL_LO = 3
 TOTAL_HI = 10000
 SYSTEMATIC_INCREMENTS = range(2, 102)
 OVERSIZE_INCREMENTS = (200, 500, 1000, 5000, 10000)
+CAP_ANALYSIS_INCREMENTS = tuple(SYSTEMATIC_INCREMENTS) + OVERSIZE_INCREMENTS
 
 PUBLISHER_RATE = Fraction(1, 10)
 PLATFORM_RATE = Fraction(1, 20)
 COMBINED_RATE = 1 + PUBLISHER_RATE + PLATFORM_RATE
 JS_PUBLISHER_RATE = 0.10
 JS_PLATFORM_RATE = 0.05
+
+BRANCH_NAMES = ("uncapped", "publisher_only", "platform_only", "both_capped")
+
+
+@dataclass(frozen=True)
+class CapScenario:
+    name: str
+    publisher_cap: int
+    platform_cap: int
 
 
 @dataclass(frozen=True)
@@ -37,10 +48,42 @@ class InversionResult:
     termination: str
     correction_steps: int
     sequence: tuple[tuple[int, int], ...]
+    publisher_cap: int = 0
+    platform_cap: int = 0
+    initial_branch: str = "uncapped"
 
     @property
     def exact(self):
         return self.forward_total == self.total
+
+
+def empty_branch_counts():
+    return {name: 0 for name in BRANCH_NAMES}
+
+
+def cap_branch(publisher_capped, platform_capped):
+    if publisher_capped and platform_capped:
+        return "both_capped"
+    if publisher_capped:
+        return "publisher_only"
+    if platform_capped:
+        return "platform_only"
+    return "uncapped"
+
+
+def cap_scenarios(increment):
+    """Synthetic positive-cap fixtures resolved relative to one increment."""
+    return (
+        CapScenario("uncapped-control", 0, 0),
+        CapScenario("publisher-cap-1", 1, 0),
+        CapScenario("platform-cap-1", 0, 1),
+        CapScenario("both-caps-1", 1, 1),
+        CapScenario("publisher-cap-increment", increment, 0),
+        CapScenario("platform-cap-increment", 0, increment),
+        CapScenario("both-caps-increment", increment, increment),
+        CapScenario("publisher-cap-i-platform-cap-i-plus-1", increment, increment + 1),
+        CapScenario("publisher-cap-i-plus-1-platform-cap-i", increment + 1, increment),
+    )
 
 
 def to_valid_market_price_exact(price, increment, floor=MARKET_MINIMUM):
@@ -54,16 +97,19 @@ def to_valid_market_price_exact(price, increment, floor=MARKET_MINIMUM):
     return price
 
 
-def calculate_single_fee_exact(base, rate, increment):
+def calculate_single_fee_exact(base, rate, increment, cap=0):
     raw = (base * rate.numerator) // rate.denominator
-    return to_valid_market_price_exact(raw, increment)
+    fee = to_valid_market_price_exact(raw, increment)
+    if cap > 0:
+        return min(cap, fee)
+    return fee
 
 
-def purchase_price_exact(base, increment):
+def purchase_price_exact(base, increment, publisher_cap=0, platform_cap=0):
     return (
         to_valid_market_price_exact(base, increment)
-        + calculate_single_fee_exact(base, PUBLISHER_RATE, increment)
-        + calculate_single_fee_exact(base, PLATFORM_RATE, increment)
+        + calculate_single_fee_exact(base, PUBLISHER_RATE, increment, publisher_cap)
+        + calculate_single_fee_exact(base, PLATFORM_RATE, increment, platform_cap)
     )
 
 
@@ -80,31 +126,63 @@ def to_valid_market_price_javascript_shaped(price, increment, floor=MARKET_MINIM
     return price
 
 
-def calculate_single_fee_javascript_shaped(base, rate, increment):
+def calculate_single_fee_javascript_shaped(base, rate, increment, cap=0):
     raw = math.floor(base * rate)
-    return to_valid_market_price_javascript_shaped(raw, increment)
+    fee = to_valid_market_price_javascript_shaped(raw, increment)
+    if cap > 0:
+        return min(cap, fee)
+    return fee
 
 
-def purchase_price_javascript_shaped(base, increment):
+def purchase_price_javascript_shaped(base, increment, publisher_cap=0, platform_cap=0):
     return (
         to_valid_market_price_javascript_shaped(base, increment)
-        + calculate_single_fee_javascript_shaped(base, JS_PUBLISHER_RATE, increment)
-        + calculate_single_fee_javascript_shaped(base, JS_PLATFORM_RATE, increment)
+        + calculate_single_fee_javascript_shaped(base, JS_PUBLISHER_RATE, increment, publisher_cap)
+        + calculate_single_fee_javascript_shaped(base, JS_PLATFORM_RATE, increment, platform_cap)
     )
 
 
 def inverse_with_arithmetic(
-    total, increment, initial_guess, purchase_price, to_valid_market_price
+    total,
+    increment,
+    initial_guess,
+    purchase_price,
+    to_valid_market_price,
+    calculate_single_fee,
+    publisher_rate,
+    platform_rate,
+    publisher_inverse_divide,
+    platform_inverse_divide,
+    publisher_cap=0,
+    platform_cap=0,
 ):
-    """Shared no-cap inversion loop; correction steps count upward increments."""
+    """Shared public-shape inversion loop for exact or JavaScript-shaped arithmetic."""
     max_base = total - (2 * MARKET_MINIMUM)
     base = to_valid_market_price(min(initial_guess, max_base), increment)
+
+    platform_fee = calculate_single_fee(base, platform_rate, increment, platform_cap)
+    platform_capped = platform_cap > 0 and platform_fee >= platform_cap
+    publisher_fee = calculate_single_fee(base, publisher_rate, increment, publisher_cap)
+    publisher_capped = publisher_cap > 0 and publisher_fee >= publisher_cap
+    initial_branch = cap_branch(publisher_capped, platform_capped)
+
+    if platform_capped != publisher_capped:
+        if platform_capped:
+            base = publisher_inverse_divide(total - platform_fee)
+            publisher_fee = calculate_single_fee(base, publisher_rate, increment, publisher_cap)
+            publisher_capped = publisher_cap > 0 and publisher_fee >= publisher_cap
+        if publisher_capped:
+            base = platform_inverse_divide(total - publisher_fee)
+            platform_fee = calculate_single_fee(base, platform_rate, increment, platform_cap)
+            platform_capped = platform_cap > 0 and platform_fee >= platform_cap
+    if publisher_capped and platform_capped:
+        base = total - (platform_fee + publisher_fee)
 
     correction_steps = 0
     termination = "loop_exhaustion"
     sequence = []
     for _ in range(3):
-        calculated = purchase_price(base, increment)
+        calculated = purchase_price(base, increment, publisher_cap, platform_cap)
         sequence.append((base, calculated))
         if calculated == total:
             termination = "exact"
@@ -123,14 +201,21 @@ def inverse_with_arithmetic(
         increment=increment,
         initial_guess=initial_guess,
         candidate=candidate,
-        forward_total=purchase_price(candidate, increment),
+        forward_total=purchase_price(candidate, increment, publisher_cap, platform_cap),
         termination=termination,
         correction_steps=correction_steps,
         sequence=tuple(sequence),
+        publisher_cap=publisher_cap,
+        platform_cap=platform_cap,
+        initial_branch=initial_branch,
     )
 
 
-def inverse_exact(total, increment):
+def exact_inverse_divide(remainder, rate):
+    return (remainder * rate.denominator) // (rate.denominator + rate.numerator)
+
+
+def inverse_exact(total, increment, publisher_cap=0, platform_cap=0):
     initial_guess = (total * COMBINED_RATE.denominator) // COMBINED_RATE.numerator
     return inverse_with_arithmetic(
         total,
@@ -138,10 +223,17 @@ def inverse_exact(total, increment):
         initial_guess,
         purchase_price_exact,
         to_valid_market_price_exact,
+        calculate_single_fee_exact,
+        PUBLISHER_RATE,
+        PLATFORM_RATE,
+        lambda remainder: exact_inverse_divide(remainder, PUBLISHER_RATE),
+        lambda remainder: exact_inverse_divide(remainder, PLATFORM_RATE),
+        publisher_cap,
+        platform_cap,
     )
 
 
-def inverse_javascript_shaped(total, increment):
+def inverse_javascript_shaped(total, increment, publisher_cap=0, platform_cap=0):
     initial_guess = math.floor(total / (1.0 + JS_PUBLISHER_RATE + JS_PLATFORM_RATE))
     return inverse_with_arithmetic(
         total,
@@ -149,6 +241,13 @@ def inverse_javascript_shaped(total, increment):
         initial_guess,
         purchase_price_javascript_shaped,
         to_valid_market_price_javascript_shaped,
+        calculate_single_fee_javascript_shaped,
+        JS_PUBLISHER_RATE,
+        JS_PLATFORM_RATE,
+        lambda remainder: math.floor(remainder / (1.0 + JS_PUBLISHER_RATE)),
+        lambda remainder: math.floor(remainder / (1.0 + JS_PLATFORM_RATE)),
+        publisher_cap,
+        platform_cap,
     )
 
 
@@ -158,10 +257,12 @@ def canonical_base_values(increment, max_total=TOTAL_HI):
     yield from range(increment, max_total + 1, increment)
 
 
-def forward_reachability_exact(increment, lo=TOTAL_LO, hi=TOTAL_HI):
+def forward_reachability_exact(
+    increment, lo=TOTAL_LO, hi=TOTAL_HI, publisher_cap=0, platform_cap=0
+):
     by_total = {}
     for base in canonical_base_values(increment, hi):
-        total = purchase_price_exact(base, increment)
+        total = purchase_price_exact(base, increment, publisher_cap, platform_cap)
         if lo <= total <= hi and total not in by_total:
             by_total[total] = base
     return by_total
@@ -171,27 +272,37 @@ def result_example(result):
     return asdict(result) | {"exact": result.exact}
 
 
-def evaluate_increment_exact(increment, lo=TOTAL_LO, hi=TOTAL_HI):
-    reachable = forward_reachability_exact(increment, lo, hi)
+def evaluate_increment_exact(
+    increment, lo=TOTAL_LO, hi=TOTAL_HI, publisher_cap=0, platform_cap=0
+):
+    reachable = forward_reachability_exact(increment, lo, hi, publisher_cap, platform_cap)
     cases = hi - lo + 1
     termination = {"exact": 0, "overshot_break": 0, "loop_exhaustion": 0}
+    initial_branches = empty_branch_counts()
     step_distribution = {}
     inverse_verify_exact = 0
     inverse_verify_failed = 0
     reachable_but_inverse_failed = 0
     unreachable_but_inverse_exact = 0
+    noncanonical_exact_candidates = 0
     max_correction_steps = 0
     first_reachable_failure = None
+    first_unreachable_inverse_exact = None
 
     for total in range(lo, hi + 1):
-        result = inverse_exact(total, increment)
+        result = inverse_exact(total, increment, publisher_cap, platform_cap)
         termination[result.termination] += 1
+        initial_branches[result.initial_branch] += 1
         step_distribution[result.correction_steps] = step_distribution.get(result.correction_steps, 0) + 1
         max_correction_steps = max(max_correction_steps, result.correction_steps)
         if result.exact:
             inverse_verify_exact += 1
+            if result.candidate != MARKET_MINIMUM and result.candidate % increment != 0:
+                noncanonical_exact_candidates += 1
             if total not in reachable:
                 unreachable_but_inverse_exact += 1
+                if first_unreachable_inverse_exact is None:
+                    first_unreachable_inverse_exact = result_example(result)
         else:
             inverse_verify_failed += 1
             if total in reachable:
@@ -199,12 +310,16 @@ def evaluate_increment_exact(increment, lo=TOTAL_LO, hi=TOTAL_HI):
                 if first_reachable_failure is None:
                     first_reachable_failure = result_example(result) | {
                         "reachable_base": reachable[total],
-                        "reachable_base_forward_total": purchase_price_exact(reachable[total], increment),
+                        "reachable_base_forward_total": purchase_price_exact(
+                            reachable[total], increment, publisher_cap, platform_cap
+                        ),
                     }
 
     forward_reachable = len(reachable)
     return {
         "increment": increment,
+        "publisher_cap": publisher_cap,
+        "platform_cap": platform_cap,
         "cases": cases,
         "forward_reachable": forward_reachable,
         "forward_unreachable": cases - forward_reachable,
@@ -212,17 +327,18 @@ def evaluate_increment_exact(increment, lo=TOTAL_LO, hi=TOTAL_HI):
         "inverse_verify_failed": inverse_verify_failed,
         "reachable_but_inverse_failed": reachable_but_inverse_failed,
         "unreachable_but_inverse_exact": unreachable_but_inverse_exact,
+        "noncanonical_exact_candidates": noncanonical_exact_candidates,
         "termination": termination,
+        "initial_branches": initial_branches,
         "step_distribution": step_distribution,
         "max_correction_steps": max_correction_steps,
         "first_reachable_failure": first_reachable_failure,
+        "first_unreachable_inverse_exact": first_unreachable_inverse_exact,
     }
 
 
-def summarize_exact(increments, lo=TOTAL_LO, hi=TOTAL_HI):
-    increments = list(increments)
-    summary = {
-        "increments": len(increments),
+def empty_exact_summary():
+    return {
         "cases": 0,
         "forward_reachable": 0,
         "forward_unreachable": 0,
@@ -230,35 +346,72 @@ def summarize_exact(increments, lo=TOTAL_LO, hi=TOTAL_HI):
         "inverse_verify_failed": 0,
         "reachable_but_inverse_failed": 0,
         "unreachable_but_inverse_exact": 0,
+        "noncanonical_exact_candidates": 0,
         "termination": {"exact": 0, "overshot_break": 0, "loop_exhaustion": 0},
+        "initial_branches": empty_branch_counts(),
         "step_distribution": {},
         "max_correction_steps": 0,
-        "per_increment": {},
     }
+
+
+def add_exact_result(summary, result):
+    for key in (
+        "cases",
+        "forward_reachable",
+        "forward_unreachable",
+        "inverse_verify_exact",
+        "inverse_verify_failed",
+        "reachable_but_inverse_failed",
+        "unreachable_but_inverse_exact",
+        "noncanonical_exact_candidates",
+    ):
+        summary[key] += result[key]
+    for key in summary["termination"]:
+        summary["termination"][key] += result["termination"][key]
+    for key in summary["initial_branches"]:
+        summary["initial_branches"][key] += result["initial_branches"][key]
+    for steps, count in result["step_distribution"].items():
+        summary["step_distribution"][steps] = summary["step_distribution"].get(steps, 0) + count
+    summary["max_correction_steps"] = max(
+        summary["max_correction_steps"], result["max_correction_steps"]
+    )
+
+
+def summarize_exact(increments, lo=TOTAL_LO, hi=TOTAL_HI):
+    increments = list(increments)
+    summary = empty_exact_summary() | {"increments": len(increments), "per_increment": {}}
     for increment in increments:
         result = evaluate_increment_exact(increment, lo, hi)
         summary["per_increment"][increment] = result
-        for key in (
-            "cases",
-            "forward_reachable",
-            "forward_unreachable",
-            "inverse_verify_exact",
-            "inverse_verify_failed",
-            "reachable_but_inverse_failed",
-            "unreachable_but_inverse_exact",
-        ):
-            summary[key] += result[key]
-        for key in summary["termination"]:
-            summary["termination"][key] += result["termination"][key]
-        for steps, count in result["step_distribution"].items():
-            summary["step_distribution"][steps] = summary["step_distribution"].get(steps, 0) + count
-        summary["max_correction_steps"] = max(
-            summary["max_correction_steps"], result["max_correction_steps"]
-        )
+        add_exact_result(summary, result)
     return summary
 
 
-def compare_javascript_shaped_with_exact(increments, lo=TOTAL_LO, hi=TOTAL_HI):
+def summarize_cap_scenarios_exact(increments, lo=TOTAL_LO, hi=TOTAL_HI):
+    increments = list(increments)
+    summary = empty_exact_summary() | {
+        "increments": len(increments),
+        "scenarios_per_increment": len(cap_scenarios(increments[0])) if increments else 0,
+        "per_scenario": {},
+    }
+    for increment in increments:
+        for scenario in cap_scenarios(increment):
+            result = evaluate_increment_exact(
+                increment,
+                lo,
+                hi,
+                publisher_cap=scenario.publisher_cap,
+                platform_cap=scenario.platform_cap,
+            )
+            result = result | {"scenario": scenario.name}
+            summary["per_scenario"][f"{increment}:{scenario.name}"] = result
+            add_exact_result(summary, result)
+    return summary
+
+
+def compare_javascript_shaped_with_exact(
+    increments, lo=TOTAL_LO, hi=TOTAL_HI, publisher_cap=0, platform_cap=0
+):
     comparison = {
         "cases": 0,
         "initial_guess_differences": 0,
@@ -266,14 +419,17 @@ def compare_javascript_shaped_with_exact(increments, lo=TOTAL_LO, hi=TOTAL_HI):
         "candidate_differences": 0,
         "exactness_outcome_differences": 0,
         "same_base_forward_differences": 0,
+        "first_exactness_outcome_difference": None,
     }
     for increment in increments:
         for base in canonical_base_values(increment, hi):
-            if purchase_price_javascript_shaped(base, increment) != purchase_price_exact(base, increment):
+            if purchase_price_javascript_shaped(base, increment, publisher_cap, platform_cap) != purchase_price_exact(
+                base, increment, publisher_cap, platform_cap
+            ):
                 comparison["same_base_forward_differences"] += 1
         for total in range(lo, hi + 1):
-            js_result = inverse_javascript_shaped(total, increment)
-            exact_result = inverse_exact(total, increment)
+            js_result = inverse_javascript_shaped(total, increment, publisher_cap, platform_cap)
+            exact_result = inverse_exact(total, increment, publisher_cap, platform_cap)
             comparison["cases"] += 1
             comparison["initial_guess_differences"] += js_result.initial_guess != exact_result.initial_guess
             comparison["step_or_termination_differences"] += (
@@ -281,7 +437,54 @@ def compare_javascript_shaped_with_exact(increments, lo=TOTAL_LO, hi=TOTAL_HI):
                 or js_result.termination != exact_result.termination
             )
             comparison["candidate_differences"] += js_result.candidate != exact_result.candidate
-            comparison["exactness_outcome_differences"] += js_result.exact != exact_result.exact
+            exactness_differs = js_result.exact != exact_result.exact
+            comparison["exactness_outcome_differences"] += exactness_differs
+            if exactness_differs and comparison["first_exactness_outcome_difference"] is None:
+                comparison["first_exactness_outcome_difference"] = {
+                    "exact": result_example(exact_result),
+                    "javascript_shaped": result_example(js_result),
+                }
+    return comparison
+
+
+def compare_cap_scenarios_with_exact(increments, lo=TOTAL_LO, hi=TOTAL_HI):
+    increments = list(increments)
+    comparison = {
+        "increments": len(increments),
+        "scenarios_per_increment": len(cap_scenarios(increments[0])) if increments else 0,
+        "cases": 0,
+        "initial_guess_differences": 0,
+        "step_or_termination_differences": 0,
+        "candidate_differences": 0,
+        "exactness_outcome_differences": 0,
+        "same_base_forward_differences": 0,
+        "first_exactness_outcome_difference": None,
+    }
+    for increment in increments:
+        for scenario in cap_scenarios(increment):
+            part = compare_javascript_shaped_with_exact(
+                (increment,),
+                lo,
+                hi,
+                publisher_cap=scenario.publisher_cap,
+                platform_cap=scenario.platform_cap,
+            )
+            for key in (
+                "cases",
+                "initial_guess_differences",
+                "step_or_termination_differences",
+                "candidate_differences",
+                "exactness_outcome_differences",
+                "same_base_forward_differences",
+            ):
+                comparison[key] += part[key]
+            if (
+                comparison["first_exactness_outcome_difference"] is None
+                and part["first_exactness_outcome_difference"] is not None
+            ):
+                comparison["first_exactness_outcome_difference"] = part[
+                    "first_exactness_outcome_difference"
+                ] | {"scenario": scenario.name, "increment": increment}
     return comparison
 
 
@@ -289,16 +492,44 @@ def named_examples():
     examples = {}
     for increment, total in ((2, 82), (40, 120), (100, 300), (1000, 3000)):
         result = inverse_exact(total, increment)
-        examples[f"increment_{increment}_total_{total}"] = result_example(result) | {
+        examples[f"uncapped_increment_{increment}_total_{total}"] = result_example(result) | {
             "increment_base_forward_total": purchase_price_exact(increment, increment),
         }
+    capped_examples = (
+        (10, 31, 0, 1, "platform_only_reachable_miss"),
+        (10, 51, 1, 0, "publisher_only_reachable_miss"),
+        (10, 32, 1, 1, "both_capped_exact"),
+        (2, 42, 1, 0, "publisher_only_noncanonical_exact"),
+        (2, 34, 3, 2, "mixed_caps_reachable_miss"),
+        (39, 79, 39, 39, "both_capped_low_base_miss"),
+    )
+    for increment, total, publisher_cap, platform_cap, label in capped_examples:
+        result = inverse_exact(total, increment, publisher_cap, platform_cap)
+        examples[label] = result_example(result)
+    exact_float = inverse_exact(419, 11, publisher_cap=0, platform_cap=1)
+    js_float = inverse_javascript_shaped(419, 11, publisher_cap=0, platform_cap=1)
+    examples["platform_cap_float_exactness_difference"] = {
+        "exact": result_example(exact_float),
+        "javascript_shaped": result_example(js_float),
+    }
     return examples
+
+
+def selected_cap_scenario_rows(cap_summary):
+    selected_increments = (2, 3, 10, 20, 39, 40, 100, 1000)
+    return {
+        key: cap_summary["per_scenario"][key]
+        for key in cap_summary["per_scenario"]
+        if int(key.split(":", 1)[0]) in selected_increments
+    }
 
 
 def build_report():
     exact_systematic = summarize_exact(SYSTEMATIC_INCREMENTS)
     exact_with_oversize = summarize_exact(list(SYSTEMATIC_INCREMENTS) + list(OVERSIZE_INCREMENTS))
     comparison = compare_javascript_shaped_with_exact(SYSTEMATIC_INCREMENTS)
+    cap_summary = summarize_cap_scenarios_exact(CAP_ANALYSIS_INCREMENTS)
+    cap_comparison = compare_cap_scenarios_with_exact(CAP_ANALYSIS_INCREMENTS)
     selected = [
         "2", "3", "4", "5", "10", "20", "39", "40",
         "50", "100", "101", "200", "500", "1000", "5000", "10000",
@@ -312,7 +543,8 @@ def build_report():
             "market_minimum": MARKET_MINIMUM,
             "publisher_rate": "1/10",
             "platform_rate": "1/20",
-            "caps": "none",
+            "cap_scenarios": [scenario.name for scenario in cap_scenarios(2)],
+            "caps": "synthetic positive fixtures plus uncapped control; no real provider values",
         },
         "exact_systematic": {k: v for k, v in exact_systematic.items() if k != "per_increment"},
         "exact_with_oversize": {k: v for k, v in exact_with_oversize.items() if k != "per_increment"},
@@ -320,6 +552,11 @@ def build_report():
             key: exact_with_oversize["per_increment"][int(key)] for key in selected
         },
         "javascript_shaped_vs_exact_systematic": comparison,
+        "cap_branch_exact": {
+            key: value for key, value in cap_summary.items() if key != "per_scenario"
+        },
+        "selected_cap_scenarios": selected_cap_scenario_rows(cap_summary),
+        "cap_branch_javascript_shaped_vs_exact": cap_comparison,
         "named_examples": named_examples(),
     }
 
