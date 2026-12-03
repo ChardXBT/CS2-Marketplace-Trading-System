@@ -7,10 +7,12 @@ pricing dependencies. Cap values in this module are synthetic fixtures; they do
 not represent or imply real provider cap values.
 """
 
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import asdict, dataclass
 from fractions import Fraction
 import json
 import math
+import os
 import platform
 import sys
 
@@ -488,6 +490,229 @@ def compare_cap_scenarios_with_exact(increments, lo=TOTAL_LO, hi=TOTAL_HI):
     return comparison
 
 
+def empty_javascript_comparison():
+    return {
+        "cases": 0,
+        "initial_guess_differences": 0,
+        "step_or_termination_differences": 0,
+        "candidate_differences": 0,
+        "exactness_outcome_differences": 0,
+        "same_base_forward_differences": 0,
+        "first_exactness_outcome_difference": None,
+    }
+
+
+def add_javascript_comparison(summary, result):
+    for key in (
+        "cases",
+        "initial_guess_differences",
+        "step_or_termination_differences",
+        "candidate_differences",
+        "exactness_outcome_differences",
+        "same_base_forward_differences",
+    ):
+        summary[key] += result[key]
+    if (
+        summary["first_exactness_outcome_difference"] is None
+        and result["first_exactness_outcome_difference"] is not None
+    ):
+        summary["first_exactness_outcome_difference"] = result[
+            "first_exactness_outcome_difference"
+        ]
+
+
+def evaluate_increment_exact_with_javascript_comparison(
+    increment, lo=TOTAL_LO, hi=TOTAL_HI, publisher_cap=0, platform_cap=0
+):
+    """Evaluate exact and JavaScript-shaped inversion once per synthetic case."""
+    reachable = forward_reachability_exact(increment, lo, hi, publisher_cap, platform_cap)
+    cases = hi - lo + 1
+    termination = {"exact": 0, "overshot_break": 0, "loop_exhaustion": 0}
+    initial_branches = empty_branch_counts()
+    step_distribution = {}
+    inverse_verify_exact = 0
+    inverse_verify_failed = 0
+    reachable_but_inverse_failed = 0
+    unreachable_but_inverse_exact = 0
+    noncanonical_exact_candidates = 0
+    max_correction_steps = 0
+    first_reachable_failure = None
+    first_unreachable_inverse_exact = None
+    comparison = empty_javascript_comparison()
+
+    for base in canonical_base_values(increment, hi):
+        if purchase_price_javascript_shaped(base, increment, publisher_cap, platform_cap) != purchase_price_exact(
+            base, increment, publisher_cap, platform_cap
+        ):
+            comparison["same_base_forward_differences"] += 1
+
+    for total in range(lo, hi + 1):
+        exact_result = inverse_exact(total, increment, publisher_cap, platform_cap)
+        js_result = inverse_javascript_shaped(total, increment, publisher_cap, platform_cap)
+
+        termination[exact_result.termination] += 1
+        initial_branches[exact_result.initial_branch] += 1
+        step_distribution[exact_result.correction_steps] = (
+            step_distribution.get(exact_result.correction_steps, 0) + 1
+        )
+        max_correction_steps = max(max_correction_steps, exact_result.correction_steps)
+        if exact_result.exact:
+            inverse_verify_exact += 1
+            if exact_result.candidate != MARKET_MINIMUM and exact_result.candidate % increment != 0:
+                noncanonical_exact_candidates += 1
+            if total not in reachable:
+                unreachable_but_inverse_exact += 1
+                if first_unreachable_inverse_exact is None:
+                    first_unreachable_inverse_exact = result_example(exact_result)
+        else:
+            inverse_verify_failed += 1
+            if total in reachable:
+                reachable_but_inverse_failed += 1
+                if first_reachable_failure is None:
+                    first_reachable_failure = result_example(exact_result) | {
+                        "reachable_base": reachable[total],
+                        "reachable_base_forward_total": purchase_price_exact(
+                            reachable[total], increment, publisher_cap, platform_cap
+                        ),
+                    }
+
+        comparison["cases"] += 1
+        comparison["initial_guess_differences"] += js_result.initial_guess != exact_result.initial_guess
+        comparison["step_or_termination_differences"] += (
+            js_result.correction_steps != exact_result.correction_steps
+            or js_result.termination != exact_result.termination
+        )
+        comparison["candidate_differences"] += js_result.candidate != exact_result.candidate
+        exactness_differs = js_result.exact != exact_result.exact
+        comparison["exactness_outcome_differences"] += exactness_differs
+        if exactness_differs and comparison["first_exactness_outcome_difference"] is None:
+            comparison["first_exactness_outcome_difference"] = {
+                "exact": result_example(exact_result),
+                "javascript_shaped": result_example(js_result),
+            }
+
+    forward_reachable = len(reachable)
+    exact_summary = {
+        "increment": increment,
+        "publisher_cap": publisher_cap,
+        "platform_cap": platform_cap,
+        "cases": cases,
+        "forward_reachable": forward_reachable,
+        "forward_unreachable": cases - forward_reachable,
+        "inverse_verify_exact": inverse_verify_exact,
+        "inverse_verify_failed": inverse_verify_failed,
+        "reachable_but_inverse_failed": reachable_but_inverse_failed,
+        "unreachable_but_inverse_exact": unreachable_but_inverse_exact,
+        "noncanonical_exact_candidates": noncanonical_exact_candidates,
+        "termination": termination,
+        "initial_branches": initial_branches,
+        "step_distribution": step_distribution,
+        "max_correction_steps": max_correction_steps,
+        "first_reachable_failure": first_reachable_failure,
+        "first_unreachable_inverse_exact": first_unreachable_inverse_exact,
+    }
+    return exact_summary, comparison
+
+
+def _analyze_uncapped_increment_worker(task):
+    increment, lo, hi = task
+    return evaluate_increment_exact_with_javascript_comparison(increment, lo, hi)
+
+
+def _analyze_cap_scenario_worker(task):
+    increment, lo, hi, publisher_cap, platform_cap = task
+    return evaluate_increment_exact_with_javascript_comparison(
+        increment, lo, hi, publisher_cap, platform_cap
+    )
+
+
+def resolve_worker_count(task_count, workers=None):
+    if workers is None:
+        workers = min(8, os.cpu_count() or 1)
+    workers = int(workers)
+    if workers < 1:
+        raise ValueError("workers must be a positive integer")
+    if task_count == 0:
+        return 1
+    return max(1, min(workers, task_count))
+
+
+def run_analysis_tasks(worker, tasks, workers=None):
+    tasks = list(tasks)
+    worker_count = resolve_worker_count(len(tasks), workers)
+    if worker_count == 1:
+        return [worker(task) for task in tasks]
+    with ProcessPoolExecutor(max_workers=worker_count) as executor:
+        return list(executor.map(worker, tasks, chunksize=1))
+
+
+def analyze_uncapped_increments(increments, lo=TOTAL_LO, hi=TOTAL_HI, workers=None):
+    """Analyze increments in input order, optionally with deterministic process shards."""
+    increments = list(increments)
+    tasks = [(increment, lo, hi) for increment in increments]
+    parts = run_analysis_tasks(_analyze_uncapped_increment_worker, tasks, workers)
+    exact_summary = empty_exact_summary() | {
+        "increments": len(increments),
+        "per_increment": {},
+    }
+    comparison = empty_javascript_comparison()
+    for increment, (exact_result, comparison_part) in zip(increments, parts):
+        exact_summary["per_increment"][increment] = exact_result
+        add_exact_result(exact_summary, exact_result)
+        add_javascript_comparison(comparison, comparison_part)
+    return {"exact": exact_summary, "comparison": comparison}
+
+
+def analyze_cap_scenarios(increments, lo=TOTAL_LO, hi=TOTAL_HI, workers=None):
+    """Analyze increment/cap tasks in enumeration order with deterministic merging."""
+    increments = list(increments)
+    tasks = []
+    for increment in increments:
+        for scenario in cap_scenarios(increment):
+            tasks.append((increment, lo, hi, scenario.publisher_cap, scenario.platform_cap))
+    parts = run_analysis_tasks(_analyze_cap_scenario_worker, tasks, workers)
+    scenario_count = len(cap_scenarios(increments[0])) if increments else 0
+    exact_summary = empty_exact_summary() | {
+        "increments": len(increments),
+        "scenarios_per_increment": scenario_count,
+        "per_scenario": {},
+    }
+    comparison = {
+        "increments": len(increments),
+        "scenarios_per_increment": scenario_count,
+    } | empty_javascript_comparison()
+
+    task_index = 0
+    for increment in increments:
+        for scenario in cap_scenarios(increment):
+            exact_result, comparison_part = parts[task_index]
+            task_index += 1
+            exact_result = exact_result | {"scenario": scenario.name}
+            exact_summary["per_scenario"][f"{increment}:{scenario.name}"] = exact_result
+            add_exact_result(exact_summary, exact_result)
+            add_javascript_comparison(comparison, comparison_part)
+            if (
+                comparison["first_exactness_outcome_difference"] is not None
+                and "scenario" not in comparison["first_exactness_outcome_difference"]
+            ):
+                comparison["first_exactness_outcome_difference"] = comparison[
+                    "first_exactness_outcome_difference"
+                ] | {"scenario": scenario.name, "increment": increment}
+    return {"exact": exact_summary, "comparison": comparison}
+
+
+def combine_uncapped_exact_summaries(increments, systematic_analysis, oversize_analysis):
+    increments = list(increments)
+    summary = empty_exact_summary() | {"increments": len(increments), "per_increment": {}}
+    oversize = set(OVERSIZE_INCREMENTS)
+    for increment in increments:
+        source = oversize_analysis if increment in oversize else systematic_analysis
+        result = source["exact"]["per_increment"][increment]
+        summary["per_increment"][increment] = result
+        add_exact_result(summary, result)
+    return summary
+
+
 def named_examples():
     examples = {}
     for increment, total in ((2, 82), (40, 120), (100, 300), (1000, 3000)):
@@ -525,12 +750,19 @@ def selected_cap_scenario_rows(cap_summary):
     }
 
 
-def build_report():
-    exact_systematic = summarize_exact(SYSTEMATIC_INCREMENTS)
-    exact_with_oversize = summarize_exact(list(SYSTEMATIC_INCREMENTS) + list(OVERSIZE_INCREMENTS))
-    comparison = compare_javascript_shaped_with_exact(SYSTEMATIC_INCREMENTS)
-    cap_summary = summarize_cap_scenarios_exact(CAP_ANALYSIS_INCREMENTS)
-    cap_comparison = compare_cap_scenarios_with_exact(CAP_ANALYSIS_INCREMENTS)
+def build_report(workers=None):
+    systematic_analysis = analyze_uncapped_increments(SYSTEMATIC_INCREMENTS, workers=workers)
+    oversize_analysis = analyze_uncapped_increments(OVERSIZE_INCREMENTS, workers=workers)
+    exact_systematic = systematic_analysis["exact"]
+    exact_with_oversize = combine_uncapped_exact_summaries(
+        list(SYSTEMATIC_INCREMENTS) + list(OVERSIZE_INCREMENTS),
+        systematic_analysis,
+        oversize_analysis,
+    )
+    comparison = systematic_analysis["comparison"]
+    cap_analysis = analyze_cap_scenarios(CAP_ANALYSIS_INCREMENTS, workers=workers)
+    cap_summary = cap_analysis["exact"]
+    cap_comparison = cap_analysis["comparison"]
     selected = [
         "2", "3", "4", "5", "10", "20", "39", "40",
         "50", "100", "101", "200", "500", "1000", "5000", "10000",

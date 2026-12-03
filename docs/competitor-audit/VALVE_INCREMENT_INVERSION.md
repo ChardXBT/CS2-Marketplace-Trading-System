@@ -35,6 +35,12 @@ That distinction matters only in capped branches: the public branch recalculatio
 
 The exact-rational model uses integer arithmetic for fee floors, nearest-increment normalization, initial division, and cap-branch redivision. The JavaScript-shaped comparison uses IEEE-754 doubles for the public initial division, fee multiplication, and cap-branch redivision shape. The direct public-code probe VM-evaluates the fetched `economy_common.js`; its instrumented loop is checked against the actual public `GetListingPriceFromTotal` candidate for every enumerated case.
 
+## Deterministic runtime reduction
+
+The Python report evaluates each exact/JavaScript-shaped inversion pair once per synthetic case instead of recalculating the exact inverse in separate summary and comparison passes. Independent increment or increment/cap-scenario units may run in separate processes; results are merged in the original enumeration order, so worker count affects wall-clock time but not ordering, arithmetic, domain, or aggregate output.
+
+The direct JavaScript probe uses the same deterministic sharding boundary across worker threads. Wallet and fee objects are read-only inputs for the reviewed public functions, so each scenario prepares those objects and their parsed scalar values once instead of reallocating and reparsing them for every buyer total. The actual public inversion function still runs for every case, and the instrumented candidate is still compared with it for every case.
+
 ## Synthetic cap states
 
 Nine cap states were enumerated for every increment. `I` means the synthetic increment being tested.

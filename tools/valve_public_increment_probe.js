@@ -9,18 +9,9 @@
 
 const crypto = require('crypto');
 const fs = require('fs');
+const os = require('os');
 const vm = require('vm');
-
-const sourcePath = process.argv[2];
-if (!sourcePath) {
-  console.error('usage: node tools/valve_public_increment_probe.js /path/to/economy_common.js');
-  process.exit(2);
-}
-
-const source = fs.readFileSync(sourcePath, 'utf8');
-const context = { console, Math, parseInt, parseFloat, isNaN };
-vm.createContext(context);
-vm.runInContext(source, context, { filename: sourcePath });
+const { Worker, isMainThread, parentPort, workerData } = require('worker_threads');
 
 const marketMinimum = 1;
 const totalLo = 3;
@@ -57,8 +48,15 @@ function fees(publisherCap, platformCap) {
   };
 }
 
-function forward(base, increment, publisherFee, platformFee) {
-  return context.GetPurchasePrice(base, publisherFee, platformFee, wallet(increment));
+function createContext(source, sourcePath) {
+  const context = { console, Math, parseInt, parseFloat, isNaN };
+  vm.createContext(context);
+  vm.runInContext(source, context, { filename: sourcePath });
+  return context;
+}
+
+function forward(context, base, publisherFee, platformFee, rgWallet) {
+  return context.GetPurchasePrice(base, publisherFee, platformFee, rgWallet);
 }
 
 function branchName(publisherCapped, platformCapped) {
@@ -68,18 +66,39 @@ function branchName(publisherCapped, platformCapped) {
   return 'uncapped';
 }
 
+function prepareInputs(increment, publisherCap, platformCap) {
+  const rgWallet = wallet(increment);
+  const { publisherFee, platformFee } = fees(publisherCap, platformCap);
+  return {
+    publisherFee,
+    platformFee,
+    rgWallet,
+    nIncrement: parseInt(rgWallet['wallet_currency_increment'] ?? 1),
+    nFloor: parseInt(rgWallet['wallet_market_minimum'] ?? 1),
+    fPubRate: parseFloat(publisherFee.fee_rate),
+    nPubCap: parseInt(publisherFee.fee_cap),
+    fPlatformRate: parseFloat(platformFee.fee_rate),
+    nPlatformCap: parseInt(platformFee.fee_cap),
+  };
+}
+
 // Instrumented copy of GetListingPriceFromTotal. Every candidate is compared
 // with the actual public function below; the copy exists only to expose
-// termination, initial branch, and correction-step counts.
-function instrumentedInverse(total, increment, publisherCap, platformCap) {
-  const { publisherFee, platformFee } = fees(publisherCap, platformCap);
-  const rgWallet = wallet(increment);
-  const nIncrement = parseInt(rgWallet['wallet_currency_increment'] ?? 1);
-  const nFloor = parseInt(rgWallet['wallet_market_minimum'] ?? 1);
-  const fPubRate = parseFloat(publisherFee.fee_rate);
-  const nPubCap = parseInt(publisherFee.fee_cap);
-  const fPlatformRate = parseFloat(platformFee.fee_rate);
-  const nPlatformCap = parseInt(platformFee.fee_cap);
+// termination, initial branch, and correction-step counts. Read-only wallet/fee
+// inputs and their parsed scalar values are prepared once per scenario instead
+// of being reallocated and reparsed for every total.
+function instrumentedInverse(context, total, prepared) {
+  const {
+    publisherFee,
+    platformFee,
+    rgWallet,
+    nIncrement,
+    nFloor,
+    fPubRate,
+    nPubCap,
+    fPlatformRate,
+    nPlatformCap,
+  } = prepared;
 
   const initialGuess = Math.floor(total / (1.0 + fPubRate + fPlatformRate));
   const maxBase = total - (2 * nFloor);
@@ -134,7 +153,7 @@ function instrumentedInverse(total, increment, publisherCap, platformCap) {
     initialBranch,
     initialGuess,
     sequence,
-    forward: forward(candidate, increment, publisherFee, platformFee),
+    forward: forward(context, candidate, publisherFee, platformFee, rgWallet),
   };
 }
 
@@ -176,15 +195,6 @@ function addCase(target, probe, increment) {
   target.max_correction_steps = Math.max(target.max_correction_steps, probe.correctionSteps);
 }
 
-const aggregate = emptyCounts();
-aggregate.instrumented_candidate_mismatches = 0;
-const branchAggregate = emptyBranchCounts();
-const stepDistribution = {};
-const examples = {};
-const namedExamples = [];
-const scenarioAggregates = {};
-let firstMismatch = null;
-
 const namedKeys = new Set([
   '2:82:0:0',
   '40:120:0:0',
@@ -200,21 +210,31 @@ const namedKeys = new Set([
   '11:419:0:1',
 ]);
 
-for (const increment of increments) {
+function evaluateIncrement(context, increment) {
+  const scenarioResults = [];
+  const examples = {};
+  const namedExamples = [];
+  const stepDistribution = {};
+  let instrumentedCandidateMismatches = 0;
+  let firstMismatch = null;
+
   for (const scenario of capScenarios(increment)) {
     const scenarioCounts = emptyCounts();
     const scenarioBranches = emptyBranchCounts();
     const { publisherFee, platformFee } = fees(scenario.publisherCap, scenario.platformCap);
+    const rgWallet = wallet(increment);
+    const prepared = prepareInputs(increment, scenario.publisherCap, scenario.platformCap);
+
     for (let total = totalLo; total <= totalHi; total++) {
       const actual = context.GetListingPriceFromTotal(
         total,
         publisherFee,
         platformFee,
-        wallet(increment),
+        rgWallet,
       );
-      const probe = { total, ...instrumentedInverse(total, increment, scenario.publisherCap, scenario.platformCap) };
+      const probe = { total, ...instrumentedInverse(context, total, prepared) };
       if (actual !== probe.candidate) {
-        aggregate.instrumented_candidate_mismatches += 1;
+        instrumentedCandidateMismatches += 1;
         if (!firstMismatch) {
           firstMismatch = {
             increment,
@@ -226,9 +246,7 @@ for (const increment of increments) {
         }
       }
       addCase(scenarioCounts, probe, increment);
-      addCase(aggregate, probe, increment);
       scenarioBranches[probe.initialBranch] += 1;
-      branchAggregate[probe.initialBranch] += 1;
       stepDistribution[probe.correctionSteps] = (stepDistribution[probe.correctionSteps] || 0) + 1;
       if (!examples[probe.termination]) {
         examples[probe.termination] = { increment, scenario: scenario.name, ...probe };
@@ -244,41 +262,166 @@ for (const increment of increments) {
         });
       }
     }
-    scenarioAggregates[`${increment}:${scenario.name}`] = {
-      ...scenarioCounts,
-      initial_branches: scenarioBranches,
-    };
+    scenarioResults.push({
+      key: `${increment}:${scenario.name}`,
+      counts: {
+        ...scenarioCounts,
+        initial_branches: scenarioBranches,
+      },
+      branches: scenarioBranches,
+    });
   }
+
+  return {
+    increment,
+    scenarioResults,
+    examples,
+    namedExamples,
+    stepDistribution,
+    instrumentedCandidateMismatches,
+    firstMismatch,
+  };
 }
 
-const selectedKeys = [];
-for (const increment of [2, 3, 10, 20, 39, 40, 100, 1000]) {
-  for (const scenario of capScenarios(increment)) {
-    selectedKeys.push(`${increment}:${scenario.name}`);
-  }
+function evaluateIncrements(source, sourcePath, incrementList) {
+  const context = createContext(source, sourcePath);
+  return incrementList.map((increment) => evaluateIncrement(context, increment));
 }
 
-const result = {
-  source_sha256: crypto.createHash('sha256').update(source).digest('hex'),
-  source_bytes: Buffer.byteLength(source),
-  node_version: process.version,
-  domain: {
-    buyer_total_minor_units: [totalLo, totalHi],
-    systematic_increments: [2, 101],
-    oversize_increments: oversizeIncrements,
-    market_minimum: marketMinimum,
-    publisher_fee_rate: 0.10,
-    platform_fee_rate: 0.05,
-    cap_scenarios: capScenarios(2).map((scenario) => scenario.name),
-    caps: 'synthetic positive fixtures plus uncapped control; no real provider values',
-  },
-  aggregate,
-  initial_branches: branchAggregate,
-  step_distribution: stepDistribution,
-  termination_examples: examples,
-  named_examples: namedExamples,
-  per_scenario_selected: Object.fromEntries(selectedKeys.map((key) => [key, scenarioAggregates[key]])),
-  first_mismatch: firstMismatch,
-};
+function addCounts(target, part) {
+  for (const key of [
+    'cases',
+    'verified_exact',
+    'verify_failed',
+    'exact_terminations',
+    'overshot_breaks',
+    'loop_exhaustions',
+    'noncanonical_exact_candidates',
+  ]) {
+    target[key] += part[key];
+  }
+  target.max_correction_steps = Math.max(target.max_correction_steps, part.max_correction_steps);
+}
 
-console.log(JSON.stringify(result, null, 2));
+function mergeIncrementResults(source, sourcePath, incrementResults) {
+  const byIncrement = new Map(incrementResults.map((result) => [result.increment, result]));
+  const aggregate = emptyCounts();
+  aggregate.instrumented_candidate_mismatches = 0;
+  const branchAggregate = emptyBranchCounts();
+  const stepDistribution = {};
+  const examples = {};
+  const namedExamples = [];
+  const scenarioAggregates = {};
+  let firstMismatch = null;
+
+  for (const increment of increments) {
+    const result = byIncrement.get(increment);
+    if (!result) continue;
+    aggregate.instrumented_candidate_mismatches += result.instrumentedCandidateMismatches;
+    if (!firstMismatch && result.firstMismatch) firstMismatch = result.firstMismatch;
+    for (const [termination, example] of Object.entries(result.examples)) {
+      if (!examples[termination]) examples[termination] = example;
+    }
+    namedExamples.push(...result.namedExamples);
+    for (const [steps, count] of Object.entries(result.stepDistribution)) {
+      stepDistribution[steps] = (stepDistribution[steps] || 0) + count;
+    }
+    for (const scenarioResult of result.scenarioResults) {
+      scenarioAggregates[scenarioResult.key] = scenarioResult.counts;
+      addCounts(aggregate, scenarioResult.counts);
+      for (const branch of Object.keys(branchAggregate)) {
+        branchAggregate[branch] += scenarioResult.branches[branch];
+      }
+    }
+  }
+
+  const selectedKeys = [];
+  for (const increment of [2, 3, 10, 20, 39, 40, 100, 1000]) {
+    for (const scenario of capScenarios(increment)) {
+      selectedKeys.push(`${increment}:${scenario.name}`);
+    }
+  }
+
+  return {
+    source_sha256: crypto.createHash('sha256').update(source).digest('hex'),
+    source_bytes: Buffer.byteLength(source),
+    node_version: process.version,
+    domain: {
+      buyer_total_minor_units: [totalLo, totalHi],
+      systematic_increments: [2, 101],
+      oversize_increments: oversizeIncrements,
+      market_minimum: marketMinimum,
+      publisher_fee_rate: 0.10,
+      platform_fee_rate: 0.05,
+      cap_scenarios: capScenarios(2).map((scenario) => scenario.name),
+      caps: 'synthetic positive fixtures plus uncapped control; no real provider values',
+    },
+    aggregate,
+    initial_branches: branchAggregate,
+    step_distribution: stepDistribution,
+    termination_examples: examples,
+    named_examples: namedExamples,
+    per_scenario_selected: Object.fromEntries(selectedKeys.map((key) => [key, scenarioAggregates[key]])),
+    first_mismatch: firstMismatch,
+  };
+}
+
+function resolveWorkerCount(taskCount) {
+  return Math.max(1, Math.min(8, os.cpus().length || 1, taskCount));
+}
+
+function shardIncrements(incrementList, workerCount) {
+  const shards = Array.from({ length: workerCount }, () => []);
+  incrementList.forEach((increment, index) => {
+    shards[index % workerCount].push(increment);
+  });
+  return shards.filter((shard) => shard.length > 0);
+}
+
+function runWorker(source, sourcePath, incrementList) {
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(__filename, {
+      workerData: { source, sourcePath, increments: incrementList },
+    });
+    worker.once('message', resolve);
+    worker.once('error', reject);
+    worker.once('exit', (code) => {
+      if (code !== 0) reject(new Error(`probe worker exited with code ${code}`));
+    });
+  });
+}
+
+async function evaluateAcrossWorkers(source, sourcePath, incrementList) {
+  const workerCount = resolveWorkerCount(incrementList.length);
+  if (workerCount === 1) {
+    return evaluateIncrements(source, sourcePath, incrementList);
+  }
+  const shards = shardIncrements(incrementList, workerCount);
+  const shardResults = await Promise.all(
+    shards.map((shard) => runWorker(source, sourcePath, shard)),
+  );
+  return shardResults.flat();
+}
+
+async function main() {
+  const sourcePath = process.argv[2];
+  if (!sourcePath) {
+    console.error('usage: node tools/valve_public_increment_probe.js /path/to/economy_common.js');
+    process.exit(2);
+  }
+
+  const source = fs.readFileSync(sourcePath, 'utf8');
+  const incrementResults = await evaluateAcrossWorkers(source, sourcePath, increments);
+  const result = mergeIncrementResults(source, sourcePath, incrementResults);
+  console.log(JSON.stringify(result, null, 2));
+}
+
+if (isMainThread) {
+  main().catch((error) => {
+    console.error(error);
+    process.exit(1);
+  });
+} else {
+  const results = evaluateIncrements(workerData.source, workerData.sourcePath, workerData.increments);
+  parentPort.postMessage(results);
+}

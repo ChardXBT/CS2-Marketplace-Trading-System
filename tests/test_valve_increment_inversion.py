@@ -2,6 +2,7 @@
 
 import importlib.util
 from pathlib import Path
+import sys
 import unittest
 
 
@@ -12,6 +13,7 @@ TOOL_PATH = REPO_ROOT / "tools" / "valve_increment_inversion.py"
 def load_tool_module():
     spec = importlib.util.spec_from_file_location("valve_increment_inversion", TOOL_PATH)
     module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     return module
 
@@ -133,6 +135,43 @@ class ValveIncrementInversionTests(unittest.TestCase):
         self.assertEqual(comparison["candidate_differences"], 93)
         self.assertEqual(comparison["exactness_outcome_differences"], 0)
         self.assertEqual(comparison["same_base_forward_differences"], 0)
+
+    def test_parallel_uncapped_analysis_matches_serial_order_and_counts(self):
+        serial = self.tool.analyze_uncapped_increments((3, 2), lo=3, hi=200, workers=1)
+        parallel = self.tool.analyze_uncapped_increments((3, 2), lo=3, hi=200, workers=2)
+        self.assertEqual(parallel, serial)
+        self.assertEqual(list(serial["exact"]["per_increment"]), [3, 2])
+        self.assertEqual(serial["exact"]["cases"], 2 * (200 - 3 + 1))
+        self.assertEqual(serial["comparison"]["cases"], 2 * (200 - 3 + 1))
+
+    def test_parallel_cap_analysis_matches_serial_order_and_counts(self):
+        serial = self.tool.analyze_cap_scenarios((3, 2), lo=3, hi=200, workers=1)
+        parallel = self.tool.analyze_cap_scenarios((3, 2), lo=3, hi=200, workers=2)
+        self.assertEqual(parallel, serial)
+        self.assertEqual(serial["exact"]["scenarios_per_increment"], 9)
+        self.assertEqual(serial["exact"]["cases"], 2 * 9 * (200 - 3 + 1))
+        self.assertEqual(serial["comparison"]["cases"], 2 * 9 * (200 - 3 + 1))
+        self.assertEqual(
+            list(serial["exact"]["per_scenario"])[:4],
+            [
+                "3:uncapped-control",
+                "3:publisher-cap-1",
+                "3:platform-cap-1",
+                "3:both-caps-1",
+            ],
+        )
+
+    def test_parallel_analysis_empty_input_and_zero_workers_edges(self):
+        empty_uncapped = self.tool.analyze_uncapped_increments((), workers=1)
+        empty_caps = self.tool.analyze_cap_scenarios((), workers=1)
+        self.assertEqual(empty_uncapped["exact"]["cases"], 0)
+        self.assertEqual(empty_uncapped["exact"]["per_increment"], {})
+        self.assertEqual(empty_uncapped["comparison"]["cases"], 0)
+        self.assertEqual(empty_caps["exact"]["cases"], 0)
+        self.assertEqual(empty_caps["exact"]["per_scenario"], {})
+        self.assertEqual(empty_caps["comparison"]["cases"], 0)
+        with self.assertRaises(ValueError):
+            self.tool.analyze_uncapped_increments((2,), workers=0)
 
     def test_javascript_shaped_named_candidate_difference_is_non_exact_both_ways(self):
         tool = self.tool
