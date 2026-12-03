@@ -35,3 +35,10 @@ docs/images/** !filter !diff
 # Public, strategy-free documentation consistency tests. This file reads only
 # plaintext README/workflow version metadata and must remain reviewable on GitHub.
 /tests/test_python_version_docs.py !filter !diff
+
+# Public, strategy-free offline increment-inversion research fixtures. These
+# files use only synthetic integer amounts and public static browser-code text.
+/docs/competitor-audit/VALVE_INCREMENT_INVERSION.md !filter !diff
+/tests/test_valve_increment_inversion.py !filter !diff
+/tools/valve_increment_inversion.py !filter !diff
+/tools/valve_public_increment_probe.js !filter !diff
