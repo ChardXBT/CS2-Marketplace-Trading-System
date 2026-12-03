@@ -52,6 +52,32 @@ def redact_secrets(value: str, environment: dict[str, str] | None = None) -> str
     return redacted
 
 
+STATUS_FIELDS = (
+    ("job", "JOB_STATUS"),
+    ("admission", "ADMISSION_OUTCOME"),
+    ("checkout", "CHECKOUT_OUTCOME"),
+    ("setup_python", "SETUP_PYTHON_OUTCOME"),
+    ("git_crypt", "PREPARE_GIT_CRYPT_OUTCOME"),
+    ("dependencies", "DEPENDENCIES_OUTCOME"),
+    ("wheelhouse", "WHEELHOUSE_OUTCOME"),
+    ("unlock", "UNLOCK_OUTCOME"),
+    ("validation", "VALIDATION_OUTCOME"),
+    ("monitor", "MONITOR_OUTCOME"),
+    ("checkpoint", "CHECKPOINT_OUTCOME"),
+)
+
+
+def workflow_status(environment: dict[str, str] | None = None) -> str:
+    """Build a status header only from outcomes the caller actually provided."""
+    env = os.environ if environment is None else environment
+    parts = []
+    for label, variable in STATUS_FIELDS:
+        value = str(env.get(variable, "") or "").strip()
+        if value:
+            parts.append(f"{label}={value}")
+    return " ".join(parts) or "unavailable"
+
+
 def main() -> int:
     webhook = os.environ.get("DISCORD_LOG_WEBHOOK_URL", "").strip()
     if not webhook:
@@ -66,18 +92,7 @@ def main() -> int:
 
     if not log.strip():
         log = "(no output)"
-    status = (
-        f"job={os.environ.get('JOB_STATUS', 'unknown')} "
-        f"admission={os.environ.get('ADMISSION_OUTCOME', 'unknown')} "
-        f"checkout={os.environ.get('CHECKOUT_OUTCOME', 'unknown')} "
-        f"setup_python={os.environ.get('SETUP_PYTHON_OUTCOME', 'unknown')} "
-        f"git_crypt={os.environ.get('PREPARE_GIT_CRYPT_OUTCOME', 'unknown')} "
-        f"dependencies={os.environ.get('DEPENDENCIES_OUTCOME', 'unknown')} "
-        f"unlock={os.environ.get('UNLOCK_OUTCOME', 'unknown')} "
-        f"validation={os.environ.get('VALIDATION_OUTCOME', 'unknown')} "
-        f"monitor={os.environ.get('MONITOR_OUTCOME', 'unknown')} "
-        f"checkpoint={os.environ.get('CHECKPOINT_OUTCOME', 'unknown')}"
-    )
+    status = workflow_status()
     run_url = os.environ.get("RUN_URL", "")
     log = redact_secrets(f"[WORKFLOW STATUS] {status}\n[RUN] {run_url}\n\n{log}")
 
