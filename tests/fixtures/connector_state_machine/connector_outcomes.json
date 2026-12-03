@@ -1,0 +1,33 @@
+{
+  "schema_version": "connector-state-machine-fixtures/1",
+  "create_intent": {
+    "key": "synthetic-intent-001",
+    "operation": "create_listing",
+    "marketplace": "synthetic-marketplace",
+    "account_id": "synthetic-account-001",
+    "item_id": "synthetic-item-001",
+    "price_cents": 1000,
+    "payload": {
+      "synthetic_fixture": true,
+      "item_id": "synthetic-item-001",
+      "price_cents": 1000
+    }
+  },
+  "changed_price_cents": 1001,
+  "rate_limit": {
+    "retry_after_seconds": 60,
+    "probe_before_seconds": 59,
+    "probe_after_seconds": 60
+  },
+  "batch": {
+    "key": "synthetic-batch-001",
+    "items": [
+      "synthetic-batch-item-001",
+      "synthetic-batch-item-002",
+      "synthetic-batch-item-003"
+    ],
+    "succeeded_before_transport_error": [
+      "synthetic-batch-item-001"
+    ]
+  }
+}
