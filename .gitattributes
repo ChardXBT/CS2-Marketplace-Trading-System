@@ -42,6 +42,7 @@ docs/images/** !filter !diff
 # reviewable on GitHub.
 /src/synthetic_ledger/** !filter !diff
 /tests/test_synthetic_ledger.py !filter !diff
+/tests/test_synthetic_ledger_failure_matrix.py !filter !diff
 /tests/fixtures/synthetic_ledger/** !filter !diff
 /tools/synthetic_ledger_prototype.py !filter !diff
 

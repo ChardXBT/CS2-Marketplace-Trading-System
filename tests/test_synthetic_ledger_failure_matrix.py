@@ -71,6 +71,13 @@ class SyntheticLedgerFailureMatrixTests(unittest.TestCase):
             "operations": operations,
         }
 
+    def assert_restore_rejects_backup(self, primary_path, backup_path, expected_code):
+        primary_before = primary_path.read_bytes()
+        with self.assertRaises(ledger.LedgerValidationError) as caught:
+            ledger.restore_ledger_state(primary_path, backup_path, NOW)
+        self.assertEqual(caught.exception.code, expected_code)
+        self.assertEqual(primary_path.read_bytes(), primary_before)
+
     def test_malformed_fixture_rows_fail_closed_without_partial_import(self):
         valid_row = fixture_document()["operations"][0]
         malformed_rows = [
@@ -158,6 +165,105 @@ class SyntheticLedgerFailureMatrixTests(unittest.TestCase):
         self.assertTrue(result["automation_blocked"])
         self.assertEqual(self.scalar("SELECT COUNT(*) FROM ledger_entry"), 1)
         self.assertEqual(self.scalar("SELECT COUNT(*) FROM idempotency_conflict"), 1)
+
+    def test_restore_rejects_missing_backup_path_before_touching_primary(self):
+        case_dir = Path(self.temp_dir.name) / "missing-backup"
+        case_dir.mkdir()
+        primary_path = case_dir / "corrupt-primary.sqlite3"
+        backup_path = case_dir / "absent-backup.sqlite3"
+        primary_path.write_bytes(b"corrupt primary bytes")
+
+        self.assert_restore_rejects_backup(primary_path, backup_path, "missing_backup")
+        self.assertFalse(backup_path.exists())
+
+    def test_restore_rejects_empty_and_non_sqlite_backup_files(self):
+        cases = (
+            ("empty", b""),
+            ("non-sqlite", b"this is not a SQLite database"),
+        )
+        for case, contents in cases:
+            with self.subTest(case=case):
+                case_dir = Path(self.temp_dir.name) / f"invalid-backup-{case}"
+                case_dir.mkdir()
+                primary_path = case_dir / "corrupt-primary.sqlite3"
+                backup_path = case_dir / "invalid-backup.sqlite3"
+                primary_path.write_bytes(b"corrupt primary bytes")
+                backup_path.write_bytes(contents)
+
+                self.assert_restore_rejects_backup(primary_path, backup_path, "invalid_backup")
+
+    def test_restore_rejects_backup_missing_required_synthetic_tables(self):
+        case_dir = Path(self.temp_dir.name) / "backup-missing-tables"
+        case_dir.mkdir()
+        primary_path = case_dir / "corrupt-primary.sqlite3"
+        backup_path = case_dir / "incomplete-backup.sqlite3"
+        primary_path.write_bytes(b"corrupt primary bytes")
+
+        backup_conn = ledger.connect(backup_path)
+        try:
+            ledger.apply_migrations(backup_conn, NOW)
+            backup_conn.execute("DROP TABLE operation_recovery_hold")
+            backup_conn.commit()
+        finally:
+            backup_conn.close()
+
+        self.assertGreater(backup_path.stat().st_size, 0)
+        self.assert_restore_rejects_backup(primary_path, backup_path, "invalid_backup")
+
+    def test_restore_rejects_foreign_key_invalid_backup(self):
+        case_dir = Path(self.temp_dir.name) / "backup-foreign-key-invalid"
+        case_dir.mkdir()
+        primary_path = case_dir / "corrupt-primary.sqlite3"
+        backup_path = case_dir / "foreign-key-invalid-backup.sqlite3"
+        primary_path.write_bytes(b"corrupt primary bytes")
+
+        backup_conn = ledger.connect(backup_path)
+        try:
+            ledger.apply_migrations(backup_conn, NOW)
+            ledger.import_fixture(backup_conn, fixture_document(), NOW)
+            backup_conn.execute("PRAGMA foreign_keys = OFF")
+            backup_conn.execute("DELETE FROM operation_intent")
+            backup_conn.commit()
+            self.assertIsNotNone(backup_conn.execute("PRAGMA foreign_key_check").fetchone())
+        finally:
+            backup_conn.close()
+
+        self.assert_restore_rejects_backup(primary_path, backup_path, "invalid_backup")
+
+    def test_create_backup_replaces_destination_only_after_validated_copy(self):
+        case_dir = Path(self.temp_dir.name) / "backup-destination"
+        case_dir.mkdir()
+        source_path = case_dir / "source.sqlite3"
+        backup_path = case_dir / "destination.sqlite3"
+        backup_path.write_bytes(b"pre-existing invalid destination")
+
+        source = ledger.connect(source_path)
+        try:
+            ledger.apply_migrations(source, NOW)
+            ledger.import_fixture(source, fixture_document(), NOW)
+            created = ledger.create_backup(source, backup_path)
+        finally:
+            source.close()
+
+        self.assertEqual(created["schema_version"], ledger.BACKUP_SCHEMA_VERSION)
+        self.assertEqual(created["operation_intent_count"], 4)
+        self.assertEqual(ledger.validate_backup_file(backup_path)["state_digest"], created["state_digest"])
+        valid_backup_bytes = backup_path.read_bytes()
+        self.assertNotEqual(valid_backup_bytes, b"pre-existing invalid destination")
+
+        invalid_source_path = case_dir / "invalid-source.sqlite3"
+        invalid_source = ledger.connect(invalid_source_path)
+        try:
+            invalid_source.execute("CREATE TABLE unrelated (value TEXT)")
+            invalid_source.commit()
+            with self.assertRaises(ledger.LedgerValidationError) as caught:
+                ledger.create_backup(invalid_source, backup_path)
+            self.assertEqual(caught.exception.code, "invalid_backup")
+        finally:
+            invalid_source.close()
+
+        self.assertEqual(backup_path.read_bytes(), valid_backup_bytes)
+        self.assertEqual(list(case_dir.glob(f".{backup_path.name}.*.tmp")), [])
 
     def test_corrupted_or_missing_state_restores_valid_backup(self):
         for case in ("corrupted", "missing"):
