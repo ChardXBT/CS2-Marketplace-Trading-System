@@ -227,6 +227,20 @@ class PrivateLogReporterMetadataTests(unittest.TestCase):
             }
         )
         self.assertEqual(status, "job=success checkout=success unlock=skipped")
+        self.assertEqual(send_private_log.workflow_status({}), "unavailable")
+
+    def test_monitor_only_outcomes_are_included_when_available(self):
+        self.assertEqual(
+            send_private_log.workflow_status(
+                {
+                    "JOB_STATUS": "success",
+                    "ADMISSION_OUTCOME": "success",
+                    "CHECKOUT_OUTCOME": "success",
+                    "CHECKPOINT_OUTCOME": "success",
+                }
+            ),
+            "job=success admission=success checkout=success checkpoint=success",
+        )
 
     def test_unicode_and_missing_logs_do_not_hide_status_metadata(self):
         status, content = self.run_reporter(

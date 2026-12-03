@@ -42,6 +42,8 @@ jobs:
         timeout-minutes: 8
         run: bash .github/scripts/prepare_git_crypt.sh
 
+      # Dependencies use only plaintext requirements and wheels; install them
+      # before unlock so the plaintext reporter can still run after unlock fails.
       - name: Install dependencies
         id: dependencies
         timeout-minutes: 7
