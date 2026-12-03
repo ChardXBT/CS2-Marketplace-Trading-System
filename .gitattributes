@@ -44,4 +44,5 @@ docs/images/** !filter !diff
 /tests/test_connector_state_machine_multiprocess.py !filter !diff
 /tests/test_connector_state_machine_crash_recovery.py !filter !diff
 /tests/test_durable_fake_connector_hardening.py !filter !diff
+/tests/test_durable_fake_connector_cross_process.py !filter !diff
 /tests/fixtures/connector_state_machine/** !filter !diff
