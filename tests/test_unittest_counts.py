@@ -110,11 +110,14 @@ class UnittestCountParserTests(unittest.TestCase):
     def test_malformed_partial_or_trailing_output_fails_closed(self):
         malformed_outputs = [
             "",
+            None,
+            "   \n",
             "Ran 3 tests in 0.001s\n",
             summary(3).replace("Ran 3 tests", "Ran three tests"),
             summary(3).replace("Ran 3 tests in 0.012s", "Ran 03 tests in 0.012s"),
             summary(3).replace("Ran 3 tests in 0.012s", "Ran 3 tests in 0.01s"),
             summary(3, "FAILED", "failures=abc"),
+            summary(3, "FAILED", "failures=-1"),
             summary(3, "FAILED", "failures=01"),
             summary(3, "FAILED", "failures=1, failures=2"),
             summary(3, "BROKEN"),
@@ -123,7 +126,7 @@ class UnittestCountParserTests(unittest.TestCase):
             summary(3) + "unexpected trailing detail\n",
         ]
         for text in malformed_outputs:
-            with self.subTest(text=text[-80:]):
+            with self.subTest(case=repr(text)[-80:]):
                 with self.assertRaises(ValueError):
                     counter.parse_unittest_counts(text)
 
@@ -217,6 +220,27 @@ class UnittestCountCliTests(unittest.TestCase):
         self.assertNotIn(secret_detail, stdout + stderr)
         self.assertNotIn("FAIL:", stdout + stderr)
         self.assertNotIn("Traceback", stdout + stderr)
+
+    def test_missing_or_invalid_utf8_log_fails_closed_without_details(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            missing_path = Path(temporary_directory) / "missing.log"
+            stdout = io.StringIO()
+            stderr = io.StringIO()
+            with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                missing_result = counter.main([str(missing_path)])
+            self.assertNotEqual(missing_result, 0)
+            self.assertEqual(stdout.getvalue(), "")
+            self.assertNotIn(str(missing_path), stderr.getvalue())
+
+            invalid_path = Path(temporary_directory) / "invalid.log"
+            invalid_path.write_bytes(b"\xff\xfeprivate-detail")
+            stdout = io.StringIO()
+            stderr = io.StringIO()
+            with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                invalid_result = counter.main([str(invalid_path)])
+            self.assertNotEqual(invalid_result, 0)
+            self.assertEqual(stdout.getvalue(), "")
+            self.assertNotIn("private-detail", stderr.getvalue())
 
     def test_cli_fails_closed_without_echoing_malformed_private_text(self):
         secret_detail = "partial private traceback test_secret_strategy"
