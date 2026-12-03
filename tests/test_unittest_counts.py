@@ -293,6 +293,9 @@ class WorkflowShellHarnessTests(unittest.TestCase):
     malformed_stderr = (
         "Unit test counts unavailable: unittest summary is missing or malformed\n"
     )
+    unreadable_stderr = (
+        "Unit test counts unavailable: private unittest log is unreadable\n"
+    )
 
     def extracted_shell(self):
         return extract_literal_run_block(
@@ -328,6 +331,13 @@ class WorkflowShellHarnessTests(unittest.TestCase):
             "elif mutation == 'empty':\n"
             "    with open(log_path, 'w', encoding='utf-8'):\n"
             "        pass\n"
+            "elif mutation == 'missing':\n"
+            "    os.unlink(log_path)\n"
+            "elif mutation == 'unreadable':\n"
+            "    os.chmod(log_path, 0)\n"
+            "elif mutation == 'invalid-utf8':\n"
+            "    with open(log_path, 'wb') as stream:\n"
+            "        stream.write(b'\\xff\\xfePRIVATE_INVALID_UTF8_DETAIL_test_secret_strategy')\n"
             "elif mutation:\n"
             "    raise AssertionError('unknown mutation: ' + mutation)\n"
             "raise SystemExit(completed.returncode)\n",
@@ -376,8 +386,25 @@ class WorkflowShellHarnessTests(unittest.TestCase):
                 timeout=20,
                 check=False,
             )
-            private_log = private_log_path.read_text(encoding="utf-8")
+            private_log = None
+            if private_log_path.exists():
+                mode = private_log_path.stat().st_mode
+                if not mode & 0o400:
+                    private_log_path.chmod(mode | 0o400)
+                private_log = private_log_path.read_bytes()
             return result, private_log, shell
+
+    def assert_count_unavailable_public_output(self, result, stderr, forbidden_details=()):
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout, self.counts_unavailable_annotation)
+        self.assertEqual(result.stderr, stderr)
+        public_output = result.stdout + result.stderr
+        self.assertNotIn("Traceback", public_output)
+        self.assertNotIn("FAIL:", public_output)
+        self.assertNotIn("test_secret_strategy", public_output)
+        self.assertNotIn("/tmp/", public_output)
+        for detail in forbidden_details:
+            self.assertNotIn(detail, public_output)
 
     def test_extracted_fixture_is_the_exact_run_tests_shell_sequence(self):
         workflow_text = WORKFLOW_PATH.read_text(encoding="utf-8")
@@ -413,8 +440,8 @@ class WorkflowShellHarnessTests(unittest.TestCase):
             "Unit tests passed.\n",
         )
         self.assertEqual(result.stderr, "")
-        self.assertIn("[WORKFLOW] unit tests for offline-workflow-shell-harness", private_log)
-        self.assertIn(private_detail, private_log)
+        self.assertIn(b"[WORKFLOW] unit tests for offline-workflow-shell-harness", private_log)
+        self.assertIn(private_detail.encode("utf-8"), private_log)
         self.assertNotIn(private_detail, result.stdout + result.stderr)
 
     def test_failing_workflow_shell_prints_exact_counts_then_fails_closed(self):
@@ -434,7 +461,7 @@ class WorkflowShellHarnessTests(unittest.TestCase):
             "logs and sent to the private run-log webhook.\n",
         )
         self.assertEqual(result.stderr, "")
-        self.assertIn(private_detail, private_log)
+        self.assertIn(private_detail.encode("utf-8"), private_log)
         public_output = result.stdout + result.stderr
         self.assertNotIn(private_detail, public_output)
         self.assertNotIn("test_secret_strategy", public_output)
@@ -457,8 +484,8 @@ class WorkflowShellHarnessTests(unittest.TestCase):
             "Unit tests passed.\n",
         )
         self.assertEqual(result.stderr, "")
-        self.assertIn("OK (skipped=1)", private_log)
-        self.assertIn(private_detail, private_log)
+        self.assertIn(b"OK (skipped=1)", private_log)
+        self.assertIn(private_detail.encode("utf-8"), private_log)
         self.assertNotIn(private_detail, result.stdout + result.stderr)
 
     def test_malformed_unittest_log_fails_closed_without_private_details(self):
@@ -471,7 +498,7 @@ class WorkflowShellHarnessTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertEqual(result.stdout, self.counts_unavailable_annotation)
         self.assertEqual(result.stderr, self.malformed_stderr)
-        self.assertIn("PRIVATE_MALFORMED_TRAILING_DETAIL", private_log)
+        self.assertIn(b"PRIVATE_MALFORMED_TRAILING_DETAIL", private_log)
         self.assertNotIn("PRIVATE_MALFORMED_TRAILING_DETAIL", result.stdout + result.stderr)
         self.assertNotIn("Unit test counts:", result.stdout)
 
@@ -485,7 +512,7 @@ class WorkflowShellHarnessTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertEqual(result.stdout, self.counts_unavailable_annotation)
         self.assertEqual(result.stderr, self.malformed_stderr)
-        self.assertEqual(private_log, "PRIVATE_PARTIAL_DETAIL\nRan 2 tests in 0.001s\n")
+        self.assertEqual(private_log, b"PRIVATE_PARTIAL_DETAIL\nRan 2 tests in 0.001s\n")
         self.assertNotIn("PRIVATE_PARTIAL_DETAIL", result.stdout + result.stderr)
         self.assertNotIn("Unit test counts:", result.stdout)
 
@@ -499,8 +526,81 @@ class WorkflowShellHarnessTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertEqual(result.stdout, self.counts_unavailable_annotation)
         self.assertEqual(result.stderr, self.malformed_stderr)
-        self.assertEqual(private_log, "")
+        self.assertEqual(private_log, b"")
         self.assertNotIn("Unit test counts:", result.stdout)
+
+    def test_missing_private_log_fails_closed_without_private_details(self):
+        private_detail = "PRIVATE_MISSING_LOG_DETAIL_test_secret_strategy"
+        result, private_log, _shell = self.run_extracted_workflow_shell(
+            "import unittest\n"
+            "class Passing(unittest.TestCase):\n"
+            "    def test_missing_private_name(self):\n"
+            f"        print({private_detail!r})\n",
+            mutation="missing",
+        )
+        self.assertIsNone(private_log)
+        self.assert_count_unavailable_public_output(
+            result,
+            self.unreadable_stderr,
+            (private_detail, "test_missing_private_name"),
+        )
+        self.assertNotIn("Unit test counts:", result.stdout)
+
+    def test_unreadable_private_log_fails_closed_without_private_details(self):
+        private_detail = "PRIVATE_UNREADABLE_LOG_DETAIL_test_secret_strategy"
+        result, private_log, _shell = self.run_extracted_workflow_shell(
+            "import unittest\n"
+            "class Passing(unittest.TestCase):\n"
+            "    def test_unreadable_private_name(self):\n"
+            f"        print({private_detail!r})\n",
+            mutation="unreadable",
+        )
+        self.assertIn(private_detail.encode("utf-8"), private_log)
+        self.assert_count_unavailable_public_output(
+            result,
+            self.unreadable_stderr,
+            (private_detail, "test_unreadable_private_name"),
+        )
+        self.assertNotIn("Unit test counts:", result.stdout)
+
+    def test_invalid_utf8_private_log_fails_closed_without_private_details(self):
+        result, private_log, _shell = self.run_extracted_workflow_shell(
+            "import unittest\n"
+            "class Passing(unittest.TestCase):\n"
+            "    def test_invalid_utf8_private_name(self): pass\n",
+            mutation="invalid-utf8",
+        )
+        self.assertEqual(
+            private_log,
+            b"\xff\xfePRIVATE_INVALID_UTF8_DETAIL_test_secret_strategy",
+        )
+        self.assert_count_unavailable_public_output(
+            result,
+            self.unreadable_stderr,
+            ("PRIVATE_INVALID_UTF8_DETAIL", "test_invalid_utf8_private_name"),
+        )
+        self.assertNotIn("Unit test counts:", result.stdout)
+
+    def test_failing_unittest_and_malformed_summary_fail_closed_without_private_details(self):
+        private_detail = "PRIVATE_COMBINED_FAILURE_DETAIL_test_secret_strategy"
+        result, private_log, _shell = self.run_extracted_workflow_shell(
+            "import unittest\n"
+            "class Failing(unittest.TestCase):\n"
+            "    def test_combined_private_failure(self):\n"
+            f"        self.fail({private_detail!r})\n",
+            mutation="malformed-trailing",
+        )
+        self.assertIn(b"FAILED (failures=1)", private_log)
+        self.assertIn(b"test_combined_private_failure", private_log)
+        self.assertIn(private_detail.encode("utf-8"), private_log)
+        self.assertIn(b"PRIVATE_MALFORMED_TRAILING_DETAIL", private_log)
+        self.assert_count_unavailable_public_output(
+            result,
+            self.malformed_stderr,
+            (private_detail, "test_combined_private_failure"),
+        )
+        self.assertNotIn("Unit test counts:", result.stdout)
+        self.assertNotIn("Unit tests failed", result.stdout)
 
 
 class UnitWorkflowPublicEvidenceTests(unittest.TestCase):
