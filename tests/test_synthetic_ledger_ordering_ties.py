@@ -13,12 +13,7 @@ import unittest
 from hashlib import sha256
 from pathlib import Path
 
-try:
-    from src.synthetic_ledger import ledger
-except ModuleNotFoundError as exc:
-    if exc.name != "src.synthetic_ledger":
-        raise
-    ledger = None
+from src.synthetic_ledger import ledger
 
 
 NOW = "2026-01-02T03:04:05Z"
@@ -30,7 +25,6 @@ def canonical_payload_text(payload):
     return json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
 
 
-@unittest.skipIf(ledger is None, "requires the synthetic ledger implementation")
 class SyntheticLedgerOrderingTieTests(unittest.TestCase):
     def payload(self, amount_cents, evidence_digest):
         return {
