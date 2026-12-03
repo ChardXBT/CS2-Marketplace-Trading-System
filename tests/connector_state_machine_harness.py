@@ -956,7 +956,23 @@ class FakeConnector:
 
 
 class DurableFakeConnector(FakeConnector):
-    """Fake connector with synthetic remote state durable across test processes."""
+    """Fake connector with synthetic remote state durable across test processes.
+
+    Batch creation is intentionally unsupported here: the durable connector has no
+    atomic multi-item write-ahead model, so a batch caller must fail closed before
+    any synthetic mutation instead of mistaking process-local state for durable
+    marketplace evidence.
+    """
+
+    STATE_FIELDS = {"mutation_count", "next_listing", "remote_listings"}
+    LISTING_FIELDS = {
+        "external_listing_id",
+        "marketplace",
+        "account_id",
+        "item_id",
+        "price_cents",
+        "payload",
+    }
 
     def __init__(self, directory: Path):
         super().__init__()
@@ -967,29 +983,64 @@ class DurableFakeConnector(FakeConnector):
     def _empty_state(self) -> dict[str, Any]:
         return {"mutation_count": 0, "next_listing": 1, "remote_listings": {}}
 
+    @staticmethod
+    def _require_json_integer(value: Any, field_name: str, minimum: int) -> int:
+        if not isinstance(value, int) or isinstance(value, bool):
+            raise ValidationError(f"durable fake connector {field_name} must be an integer")
+        if value < minimum or value > MAX_JSON_SAFE_INTEGER:
+            raise ValidationError(f"durable fake connector {field_name} must stay between {minimum} and JSON-safe maximum")
+        return value
+
+    @classmethod
+    def _validate_listing_row(cls, key: Any, row: Any) -> None:
+        if not isinstance(key, str) or not key:
+            raise ValidationError("durable fake connector listing key must be a non-empty string")
+        if not isinstance(row, dict):
+            raise ValidationError("durable fake connector listing row must be an object")
+        unknown = set(row) - cls.LISTING_FIELDS
+        missing = cls.LISTING_FIELDS - set(row)
+        if unknown or missing:
+            raise ValidationError(
+                f"durable fake connector listing fields invalid: unknown={sorted(unknown)} missing={sorted(missing)}"
+            )
+        if row["external_listing_id"] != key:
+            raise ValidationError("durable fake connector listing key does not match external listing id")
+        for field_name in ("external_listing_id", "marketplace", "account_id", "item_id"):
+            if not isinstance(row[field_name], str) or not row[field_name]:
+                raise ValidationError(f"durable fake connector listing {field_name} must be a non-empty string")
+        cls._require_json_integer(row["price_cents"], "listing price_cents", 1)
+        if not isinstance(row["payload"], dict):
+            raise ValidationError("durable fake connector listing payload must be an object")
+
     def _load_state(self) -> dict[str, Any]:
         if not self.path.exists():
             return self._empty_state()
         state = json_loads_fail_closed(self.path.read_text(encoding="utf-8"))
         if not isinstance(state, dict):
             raise ValidationError("durable fake connector state must be an object")
-        if not isinstance(state.get("mutation_count"), int) or state["mutation_count"] < 0:
-            raise ValidationError("durable fake connector mutation count must be a non-negative integer")
-        if not isinstance(state.get("next_listing"), int) or state["next_listing"] < 1:
-            raise ValidationError("durable fake connector next listing must be a positive integer")
-        if not isinstance(state.get("remote_listings"), dict):
+        unknown = set(state) - self.STATE_FIELDS
+        missing = self.STATE_FIELDS - set(state)
+        if unknown or missing:
+            raise ValidationError(
+                f"durable fake connector state fields invalid: unknown={sorted(unknown)} missing={sorted(missing)}"
+            )
+        self._require_json_integer(state["mutation_count"], "mutation_count", 0)
+        self._require_json_integer(state["next_listing"], "next_listing", 1)
+        if not isinstance(state["remote_listings"], dict):
             raise ValidationError("durable fake connector listings must be an object")
+        for key, row in state["remote_listings"].items():
+            self._validate_listing_row(key, row)
         return copy.deepcopy(state)
 
     def _save_state(self, state: dict[str, Any]) -> None:
         _atomic_write_json(self.path, state)
 
     def _record_mutation(self) -> None:
-        super()._record_mutation()
         with self.process_lock.locked():
             state = self._load_state()
             state["mutation_count"] += 1
             self._save_state(state)
+        super()._record_mutation()
 
     def _accept_listing(self, intent: dict[str, Any]) -> str:
         with self.process_lock.locked():
@@ -1006,6 +1057,9 @@ class DurableFakeConnector(FakeConnector):
             }
             self._save_state(state)
         return external_id
+
+    def create_batch(self, items: list[str], succeeded_items: list[str]) -> list[str]:
+        raise ValidationError("durable fake connector does not support batch creation")
 
     def find_listing_for_intent(self, intent: dict[str, Any]) -> dict[str, Any] | None:
         with self.process_lock.locked():
