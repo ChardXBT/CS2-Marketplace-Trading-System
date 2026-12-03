@@ -2,10 +2,15 @@
 
 import builtins
 import importlib.util
+import json
 import os
 import re
+import sys
+import subprocess
 import tempfile
+import threading
 import unittest
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 
@@ -13,6 +18,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPT_PATH = REPO_ROOT / ".github" / "scripts" / "send_private_log.py"
 spec = importlib.util.spec_from_file_location("send_private_log", SCRIPT_PATH)
 send_private_log = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = send_private_log
 spec.loader.exec_module(send_private_log)
 
 MAX_CHARS = 54_000
@@ -71,7 +77,7 @@ class PrivateLogBoundsTests(unittest.TestCase):
 
     def test_cap_plus_one_input_fits_cap_preserves_ends_and_counts_omission(self):
         middle = "MIDDLE"
-        text = ("H" * 20_000) + middle + ("T" * 33_995)
+        text = ("H" * 9_000) + middle + ("T" * 44_995)
         self.assertEqual(len(text), MAX_CHARS + 1)
         bounded = send_private_log.bounded_log_from_text(text)
         report = send_private_log.truncate_bounded_log(bounded)
@@ -110,6 +116,50 @@ class PrivateLogBoundsTests(unittest.TestCase):
         self.assertIn("before'''middle", report)
         self.assertTrue(report.endswith("'''after"))
         self.assertLessEqual(len(report), MAX_CHARS)
+
+
+    def test_cap_boundary_lengths_remain_exact_and_truthful(self):
+        for length in (MAX_CHARS - 1, MAX_CHARS, MAX_CHARS + 1, MAX_CHARS + 2, 100_000):
+            with self.subTest(length=length):
+                text = "x" * length
+                bounded = send_private_log.bounded_log_from_text(text)
+                report = send_private_log.truncate_bounded_log(bounded)
+                self.assertLessEqual(len(report), MAX_CHARS)
+                if length <= MAX_CHARS:
+                    self.assertEqual(report, text)
+                else:
+                    self.assertEqual(len(report), MAX_CHARS)
+                    self.assertEqual(omitted_count(report), length - retained_count(report))
+
+    def test_whitespace_only_large_input_is_reported_as_empty(self):
+        text = " \t\n" * 30_000
+        report = report_from_text(text)
+        self.assertIn("(no output)", report)
+        self.assertNotIn("log characters omitted", report)
+        self.assertLessEqual(len(report), MAX_CHARS)
+
+    def test_malformed_utf8_uses_replacement_without_unbounded_reads(self):
+        payload = b"before\xff\xfe" + ("é🙂" * 100).encode("utf-8") + b"after"
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = Path(tmpdir) / "malformed.log"
+            path.write_bytes(payload)
+            bounded = send_private_log.read_log_bounded(path, environment={}, chunk_size=3)
+        expected = payload.decode("utf-8", errors="replace")
+        self.assertEqual(bounded.total_chars, len(expected))
+        self.assertEqual(bounded.complete_text(), expected)
+
+    def test_discord_webhook_redaction_survives_read_chunk_boundaries(self):
+        webhook = "https://discord.com/api/webhooks/123456789012345678/token.value_-"
+        text = "prefix " + webhook + " suffix"
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = Path(tmpdir) / "webhook.log"
+            write_text(path, text)
+            bounded = send_private_log.read_log_bounded(path, environment={}, chunk_size=5)
+        redacted = bounded.complete_text()
+        self.assertNotIn("token.value_-", redacted)
+        self.assertIn("[REDACTED_DISCORD_WEBHOOK]", redacted)
+        self.assertTrue(redacted.startswith("prefix "))
+        self.assertTrue(redacted.endswith(" suffix"))
 
     def test_reader_uses_fixed_size_chunks_and_bounded_retention(self):
         text = ("abcdefgh" * 30_000) + "end"
@@ -170,6 +220,61 @@ class PrivateLogBoundsTests(unittest.TestCase):
         report = report_from_text(bounded.complete_text(), {**ENV, "CSFLOAT_API_KEY": secret})
         self.assertNotIn(secret, report)
         self.assertIn("[REDACTED]", report)
+
+
+    def test_main_posts_one_redacted_offline_report_to_local_webhook(self):
+        secret = "local-entrypoint-secret"
+        requests_received = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", "0"))
+                body = self.rfile.read(length)
+                requests_received.append(json.loads(body.decode("utf-8"))["content"])
+                self.send_response(204)
+                self.end_headers()
+
+            def log_message(self, format, *args):
+                pass
+
+        server = HTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with tempfile.TemporaryDirectory() as tmpdir:
+                log_path = Path(tmpdir) / "entrypoint.log"
+                write_text(log_path, f"before {secret}```after")
+                env = os.environ.copy()
+                env.update(ENV)
+                env.update(
+                    {
+                        "DISCORD_LOG_WEBHOOK_URL": (
+                            f"http://127.0.0.1:{server.server_port}/api/webhooks/123456789012345678/token"
+                        ),
+                        "RUNTIME_PRIVATE_LOG": str(log_path),
+                        "CSFLOAT_API_KEY": secret,
+                    }
+                )
+                result = subprocess.run(
+                    [sys.executable, str(SCRIPT_PATH)],
+                    env=env,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    timeout=10,
+                    check=False,
+                )
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=5)
+
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        self.assertEqual(len(requests_received), 1)
+        content = requests_received[0]
+        self.assertIn("before [REDACTED]'''after", content)
+        self.assertNotIn(secret, content)
+        self.assertNotIn("```\nbefore", content)
 
 
 if __name__ == "__main__":

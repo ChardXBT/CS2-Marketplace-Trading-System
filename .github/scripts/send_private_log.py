@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import codecs
+from dataclasses import dataclass
 import os
 import re
 import time
@@ -11,8 +13,22 @@ import urllib.parse
 import requests
 
 
-def redact_secrets(value: str, environment: dict[str, str] | None = None) -> str:
-    """Remove configured secrets and Discord webhook paths from log text."""
+MAX_LOG_CHARS = 54_000
+HEAD_LOG_CHARS = 9_000
+TAIL_LOG_CHARS = MAX_LOG_CHARS - HEAD_LOG_CHARS
+LOG_READ_CHUNK_BYTES = 64 * 1024
+# Discord webhook tokens are far shorter than this in practice. The bound keeps
+# streaming redaction memory fixed while token-continuation state handles any
+# additional token characters without buffering them.
+MAX_WEBHOOK_TOKEN_CHARS = 4_096
+WEBHOOK_ID_CHARS = 32
+_TOKEN_CHARACTERS = frozenset(
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-"
+)
+
+
+def configured_secret_values(environment: dict[str, str] | None = None) -> set[str]:
+    """Return configured secret strings and webhook fragments to redact."""
     env = os.environ if environment is None else environment
     secrets: set[str] = set()
     for name in (
@@ -32,9 +48,13 @@ def redact_secrets(value: str, environment: dict[str, str] | None = None) -> str
             ):
                 if len(fragment) >= 8:
                     secrets.add(fragment)
+    return secrets
 
+
+def redact_secrets(value: str, environment: dict[str, str] | None = None) -> str:
+    """Remove configured secrets and Discord webhook paths from log text."""
     redacted = value
-    for secret in sorted(secrets, key=len, reverse=True):
+    for secret in sorted(configured_secret_values(environment), key=len, reverse=True):
         redacted = redacted.replace(secret, "[REDACTED]")
     redacted = re.sub(
         r"https?://(?:(?:canary|ptb)\.)?(?:discord(?:app)?\.com)/api/webhooks/"
@@ -52,6 +72,258 @@ def redact_secrets(value: str, environment: dict[str, str] | None = None) -> str
     return redacted
 
 
+def _stream_redaction_pattern(environment: dict[str, str] | None = None):
+    token = rf"[A-Za-z0-9._-]{{1,{MAX_WEBHOOK_TOKEN_CHARS}}}"
+    webhook_id = rf"[0-9]{{1,{WEBHOOK_ID_CHARS}}}"
+    parts = []
+    secrets = sorted(configured_secret_values(environment), key=len, reverse=True)
+    if secrets:
+        parts.append("(?P<secret>" + "|".join(re.escape(secret) for secret in secrets) + ")")
+    parts.append(
+        "(?P<discord_webhook>"
+        r"(?i:https?://(?:(?:canary|ptb)\.)?(?:discord(?:app)?\.com)/api/webhooks/"
+        + webhook_id
+        + "/"
+        + token
+        + "))"
+    )
+    parts.append(
+        "(?P<discord_webhook_path>"
+        r"(?i:/api/webhooks/"
+        + webhook_id
+        + "/"
+        + token
+        + "))"
+    )
+    longest_secret = max((len(secret) for secret in secrets), default=0)
+    max_pattern_chars = max(
+        longest_secret,
+        MAX_WEBHOOK_TOKEN_CHARS + WEBHOOK_ID_CHARS + 128,
+    )
+    return re.compile("|".join(parts)), max_pattern_chars
+
+
+def _stream_replacement(match: re.Match[str]) -> str:
+    groups = match.groupdict()
+    if groups.get("secret") is not None:
+        return "[REDACTED]"
+    if groups.get("discord_webhook") is not None:
+        return "[REDACTED_DISCORD_WEBHOOK]"
+    return "/api/webhooks/[REDACTED]"
+
+
+class StreamingRedactor:
+    """Apply bounded-memory streaming redaction to decoded log text."""
+
+    def __init__(self, environment: dict[str, str] | None = None):
+        self.pattern, self.max_pattern_chars = _stream_redaction_pattern(environment)
+        self.buffer = ""
+        self.discarding_token_continuation = False
+
+    def feed(self, text: str) -> str:
+        if text:
+            self.buffer += text
+        return self._drain(final=False)
+
+    def finish(self) -> str:
+        return self._drain(final=True)
+
+    def _discard_token_continuation(self) -> None:
+        if not self.discarding_token_continuation:
+            return
+        end = 0
+        while end < len(self.buffer) and self.buffer[end] in _TOKEN_CHARACTERS:
+            end += 1
+        self.buffer = self.buffer[end:]
+        # An empty buffer keeps the state so a token split across reads remains
+        # part of the same match. The first non-token character ends it.
+        if self.buffer and self.buffer[0] not in _TOKEN_CHARACTERS:
+            self.discarding_token_continuation = False
+
+    def _drain(self, final: bool) -> str:
+        output: list[str] = []
+        while True:
+            self._discard_token_continuation()
+            if not self.buffer:
+                break
+            if final:
+                process_limit = len(self.buffer)
+            else:
+                process_limit = len(self.buffer) - self.max_pattern_chars
+                if process_limit <= 0:
+                    break
+
+            match = self.pattern.search(self.buffer)
+            if match is not None and match.start() < process_limit:
+                output.append(self.buffer[: match.start()])
+                output.append(_stream_replacement(match))
+                if (
+                    match.groupdict().get("discord_webhook") is not None
+                    or match.groupdict().get("discord_webhook_path") is not None
+                ):
+                    token_length = len(match.group(0).rsplit("/", 1)[-1])
+                    self.discarding_token_continuation = token_length == MAX_WEBHOOK_TOKEN_CHARS
+                self.buffer = self.buffer[match.end() :]
+                continue
+
+            if final:
+                output.append(self.buffer)
+                self.buffer = ""
+                break
+            output.append(self.buffer[:process_limit])
+            self.buffer = self.buffer[process_limit :]
+        return "".join(output)
+
+
+@dataclass(frozen=True)
+class BoundedLog:
+    """Count and retained ends of a redacted log without storing its middle."""
+
+    total_chars: int
+    head: str
+    tail: str
+    has_non_whitespace: bool
+
+    def complete_text(self) -> str:
+        if self.total_chars > HEAD_LOG_CHARS + TAIL_LOG_CHARS:
+            raise ValueError("complete text is available only within the retained budget")
+        overlap = max(0, len(self.head) + len(self.tail) - self.total_chars)
+        return self.head + self.tail[overlap:]
+
+
+class BoundedLogBuilder:
+    def __init__(self) -> None:
+        self.total_chars = 0
+        self.head_parts: list[str] = []
+        self.head_chars = 0
+        self.tail_parts: list[str] = []
+        self.tail_chars = 0
+        self.has_non_whitespace = False
+
+    def append(self, text: str) -> None:
+        if not text:
+            return
+        self.total_chars += len(text)
+        if not self.has_non_whitespace and any(not char.isspace() for char in text):
+            self.has_non_whitespace = True
+
+        if self.head_chars < HEAD_LOG_CHARS:
+            take = min(HEAD_LOG_CHARS - self.head_chars, len(text))
+            self.head_parts.append(text[:take])
+            self.head_chars += take
+
+        self.tail_parts.append(text)
+        self.tail_chars += len(text)
+        excess = self.tail_chars - TAIL_LOG_CHARS
+        while excess > 0 and self.tail_parts:
+            first = self.tail_parts[0]
+            if len(first) <= excess:
+                self.tail_parts.pop(0)
+                self.tail_chars -= len(first)
+                excess -= len(first)
+            else:
+                self.tail_parts[0] = first[excess:]
+                self.tail_chars -= excess
+                excess = 0
+
+    def finish(self) -> BoundedLog:
+        return BoundedLog(
+            total_chars=self.total_chars,
+            head="".join(self.head_parts),
+            tail="".join(self.tail_parts),
+            has_non_whitespace=self.has_non_whitespace,
+        )
+
+
+def bounded_log_from_text(text: str) -> BoundedLog:
+    builder = BoundedLogBuilder()
+    builder.append(text)
+    return builder.finish()
+
+
+def read_log_bounded(
+    log_path: str,
+    environment: dict[str, str] | None = None,
+    chunk_size: int = LOG_READ_CHUNK_BYTES,
+) -> BoundedLog:
+    """Read, redact, count, and retain a UTF-8 log in bounded memory."""
+    if chunk_size <= 0:
+        raise ValueError("chunk_size must be positive")
+    decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+    redactor = StreamingRedactor(environment)
+    retained = BoundedLogBuilder()
+    with open(log_path, "rb") as handle:
+        while True:
+            chunk = handle.read(chunk_size)
+            if not chunk:
+                break
+            retained.append(redactor.feed(decoder.decode(chunk)))
+        retained.append(redactor.feed(decoder.decode(b"", final=True)))
+        retained.append(redactor.finish())
+    return retained.finish()
+
+
+def omission_marker(omitted: int) -> str:
+    return f"\n\n... {omitted} log characters omitted ...\n\n"
+
+
+def truncate_bounded_log(bounded: BoundedLog, max_chars: int = MAX_LOG_CHARS) -> str:
+    """Render retained text with the omission marker inside the exact budget."""
+    if bounded.total_chars <= max_chars:
+        return bounded.complete_text()
+
+    marker_base_chars = len(omission_marker(0)) - 1
+    retained_chars = max_chars - marker_base_chars - len(str(bounded.total_chars))
+    for _ in range(16):
+        next_retained = max_chars - marker_base_chars - len(str(bounded.total_chars - retained_chars))
+        if next_retained == retained_chars:
+            break
+        retained_chars = next_retained
+    if retained_chars <= 0:
+        raise ValueError("max_chars is too small for a truthful omission marker")
+
+    head_chars = min(len(bounded.head), retained_chars)
+    tail_chars = min(len(bounded.tail), retained_chars - head_chars)
+    head = bounded.head[:head_chars]
+    tail = bounded.tail[len(bounded.tail) - tail_chars :] if tail_chars else ""
+    omitted = bounded.total_chars - head_chars - tail_chars
+    return head + omission_marker(omitted) + tail
+
+
+def prepend_log_text(prefix: str, bounded: BoundedLog) -> BoundedLog:
+    total_chars = len(prefix) + bounded.total_chars
+    if total_chars <= MAX_LOG_CHARS:
+        return bounded_log_from_text(prefix + bounded.complete_text())
+    return BoundedLog(
+        total_chars=total_chars,
+        head=(prefix + bounded.head)[:HEAD_LOG_CHARS],
+        tail=bounded.tail,
+        has_non_whitespace=True,
+    )
+
+
+def prepare_log_text(bounded: BoundedLog, environment: dict[str, str] | None = None) -> str:
+    env = os.environ if environment is None else environment
+    if not bounded.has_non_whitespace:
+        bounded = bounded_log_from_text("(no output)")
+    status = (
+        f"job={env.get('JOB_STATUS', 'unknown')} "
+        f"admission={env.get('ADMISSION_OUTCOME', 'unknown')} "
+        f"checkout={env.get('CHECKOUT_OUTCOME', 'unknown')} "
+        f"setup_python={env.get('SETUP_PYTHON_OUTCOME', 'unknown')} "
+        f"git_crypt={env.get('PREPARE_GIT_CRYPT_OUTCOME', 'unknown')} "
+        f"dependencies={env.get('DEPENDENCIES_OUTCOME', 'unknown')} "
+        f"unlock={env.get('UNLOCK_OUTCOME', 'unknown')} "
+        f"validation={env.get('VALIDATION_OUTCOME', 'unknown')} "
+        f"monitor={env.get('MONITOR_OUTCOME', 'unknown')} "
+        f"checkpoint={env.get('CHECKPOINT_OUTCOME', 'unknown')}"
+    )
+    run_url = env.get("RUN_URL", "")
+    prefix = f"[WORKFLOW STATUS] {status}\n[RUN] {run_url}\n\n"
+    combined = prepend_log_text(prefix, bounded)
+    return truncate_bounded_log(combined).replace("```", "'''")
+
+
 def main() -> int:
     webhook = os.environ.get("DISCORD_LOG_WEBHOOK_URL", "").strip()
     if not webhook:
@@ -59,37 +331,14 @@ def main() -> int:
 
     try:
         log_path = os.environ.get("RUNTIME_PRIVATE_LOG", "/tmp/bot_output.txt")
-        with open(log_path, "r", encoding="utf-8", errors="replace") as handle:
-            log = handle.read()
+        bounded = read_log_bounded(log_path, environment=os.environ)
     except OSError as exc:
-        log = f"[WORKFLOW] Private run log was unavailable: {type(exc).__name__}"
-
-    if not log.strip():
-        log = "(no output)"
-    status = (
-        f"job={os.environ.get('JOB_STATUS', 'unknown')} "
-        f"admission={os.environ.get('ADMISSION_OUTCOME', 'unknown')} "
-        f"checkout={os.environ.get('CHECKOUT_OUTCOME', 'unknown')} "
-        f"setup_python={os.environ.get('SETUP_PYTHON_OUTCOME', 'unknown')} "
-        f"git_crypt={os.environ.get('PREPARE_GIT_CRYPT_OUTCOME', 'unknown')} "
-        f"dependencies={os.environ.get('DEPENDENCIES_OUTCOME', 'unknown')} "
-        f"unlock={os.environ.get('UNLOCK_OUTCOME', 'unknown')} "
-        f"validation={os.environ.get('VALIDATION_OUTCOME', 'unknown')} "
-        f"monitor={os.environ.get('MONITOR_OUTCOME', 'unknown')} "
-        f"checkpoint={os.environ.get('CHECKPOINT_OUTCOME', 'unknown')}"
-    )
-    run_url = os.environ.get("RUN_URL", "")
-    log = redact_secrets(f"[WORKFLOW STATUS] {status}\n[RUN] {run_url}\n\n{log}")
-
-    max_chars = 54_000
-    if len(log) > max_chars:
-        omitted = len(log) - max_chars
-        log = (
-            log[:9_000]
-            + f"\n\n... {omitted} log characters omitted ...\n\n"
-            + log[-45_000:]
+        bounded = bounded_log_from_text(
+            f"[WORKFLOW] Private run log was unavailable: {type(exc).__name__}"
         )
-    chunks = [log.replace("```", "'''")[i:i + 1800] for i in range(0, len(log), 1800)]
+
+    log = prepare_log_text(bounded, os.environ)
+    chunks = [log[i : i + 1800] for i in range(0, len(log), 1800)]
     chunks = chunks or ["(no output)"]
     failed_chunks = 0
     for index, chunk in enumerate(chunks):
