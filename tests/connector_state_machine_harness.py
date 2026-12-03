@@ -920,9 +920,9 @@ class FakeConnector:
             raise ConnectorTimeout("synthetic timeout")
         if outcome == "drop_response_after_accept":
             raise DroppedResponseError("synthetic dropped response")
-        if outcome == "malformed_after_accept":
+        if outcome in {"malformed_after_accept", "malformed_no_accept"}:
             return {"raw_shape": "synthetic-non-json-response"}
-        if outcome == "non_json_after_accept":
+        if outcome in {"non_json_after_accept", "non_json_no_accept"}:
             return "synthetic-non-json-response"  # type: ignore[return-value]
         if outcome == "rate_limited":
             raise RateLimitError(int(intent.get("rate_limit_retry_after_seconds", 60)))
@@ -1104,6 +1104,8 @@ class WriteAheadExecutor:
             self.intent_store.mark_status(intent["key"], "AMBIGUOUS", ambiguity="dropped_response")
             return MutationOutcome("ambiguous", reason="dropped_response")
         except ConnectorTimeout:
+            if crash_at == "after_dispatch_before_response":
+                raise SimulatedCrash("synthetic crash after dispatch before response")
             self.intent_store.mark_status(intent["key"], "AMBIGUOUS", ambiguity="timeout")
             return MutationOutcome("ambiguous", reason="timeout")
         except RateLimitError as exc:
@@ -1115,6 +1117,9 @@ class WriteAheadExecutor:
                 rate_limited_until=format_utc(self.rate_limited_until),
             )
             return MutationOutcome("rate_limited", retry_after_seconds=exc.retry_after_seconds, reason="explicit_rate_limit")
+
+        if crash_at == "after_response_before_outcome_commit":
+            raise SimulatedCrash("synthetic crash after response before outcome commit")
 
         external_id = response.get("external_listing_id") if isinstance(response, dict) else None
         if not isinstance(external_id, str) or not external_id:
