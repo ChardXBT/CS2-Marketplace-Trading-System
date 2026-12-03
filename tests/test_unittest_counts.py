@@ -3,6 +3,7 @@
 import contextlib
 import importlib.util
 import io
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -45,6 +46,39 @@ def step_block(text, step_name):
         flags=re.MULTILINE | re.DOTALL,
     )
     return match.group("block") if match else ""
+
+
+def extract_literal_run_block(text, step_name):
+    block = step_block(text, step_name)
+    lines = block.splitlines(keepends=True)
+    run_index = None
+    run_indent = None
+    for index, line in enumerate(lines):
+        match = re.match(r"^(?P<indent> *)run: \|\s*$", line)
+        if match:
+            run_index = index
+            run_indent = len(match.group("indent"))
+            break
+    if run_index is None:
+        raise AssertionError(f"{step_name} has no literal run block")
+
+    raw_content = []
+    for line in lines[run_index + 1 :]:
+        if line.strip():
+            indent = len(line) - len(line.lstrip(" "))
+            if indent <= run_indent:
+                break
+        raw_content.append(line)
+
+    content_indent = min(
+        len(line) - len(line.lstrip(" "))
+        for line in raw_content
+        if line.strip()
+    )
+    return "".join(
+        line[content_indent:] if line.strip() else "\n"
+        for line in raw_content
+    )
 
 
 class UnittestCountParserTests(unittest.TestCase):
@@ -249,6 +283,220 @@ class UnittestCountCliTests(unittest.TestCase):
         self.assertEqual(stdout, "")
         self.assertNotIn(secret_detail, stdout + stderr)
         self.assertIn("malformed", stderr)
+
+
+class WorkflowShellHarnessTests(unittest.TestCase):
+    counts_unavailable_annotation = (
+        "::error title=Unit test counts unavailable::Detailed output was kept out "
+        "of Actions logs and sent to the private run-log webhook.\n"
+    )
+    malformed_stderr = (
+        "Unit test counts unavailable: unittest summary is missing or malformed\n"
+    )
+
+    def extracted_shell(self):
+        return extract_literal_run_block(
+            WORKFLOW_PATH.read_text(encoding="utf-8"), "Run tests"
+        )
+
+    def write_python_shim(self, root):
+        bin_directory = root / "bin"
+        bin_directory.mkdir()
+        wrapper_path = root / "python_workflow_shim.py"
+        wrapper_path.write_text(
+            "import os\n"
+            "import subprocess\n"
+            "import sys\n"
+            "\n"
+            "real_python = os.environ['HARNESS_REAL_PYTHON']\n"
+            "args = sys.argv[1:]\n"
+            "is_unittest = any(\n"
+            "    args[index] == '-m' and index + 1 < len(args) and args[index + 1] == 'unittest'\n"
+            "    for index in range(len(args))\n"
+            ")\n"
+            "if not is_unittest:\n"
+            "    os.execv(real_python, [real_python] + args)\n"
+            "completed = subprocess.run([real_python] + args, check=False)\n"
+            "mutation = os.environ.get('UNITTEST_LOG_MUTATION', '')\n"
+            "log_path = os.environ.get('RUNTIME_PRIVATE_LOG', '')\n"
+            "if mutation == 'malformed-trailing':\n"
+            "    with open(log_path, 'a', encoding='utf-8') as stream:\n"
+            "        stream.write('PRIVATE_MALFORMED_TRAILING_DETAIL\\n')\n"
+            "elif mutation == 'partial':\n"
+            "    with open(log_path, 'w', encoding='utf-8') as stream:\n"
+            "        stream.write('PRIVATE_PARTIAL_DETAIL\\nRan 2 tests in 0.001s\\n')\n"
+            "elif mutation == 'empty':\n"
+            "    with open(log_path, 'w', encoding='utf-8'):\n"
+            "        pass\n"
+            "elif mutation:\n"
+            "    raise AssertionError('unknown mutation: ' + mutation)\n"
+            "raise SystemExit(completed.returncode)\n",
+            encoding="utf-8",
+        )
+        shim_path = bin_directory / "python"
+        shim_path.write_text(
+            "#!/bin/sh\n"
+            'exec "$HARNESS_REAL_PYTHON" "$HARNESS_PYTHON_WRAPPER" "$@"\n',
+            encoding="utf-8",
+        )
+        shim_path.chmod(0o755)
+        return bin_directory, wrapper_path
+
+    def run_extracted_workflow_shell(self, test_source, mutation=""):
+        shell = self.extracted_shell()
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            tests_directory = root / "tests"
+            tests_directory.mkdir()
+            (tests_directory / "test_generated.py").write_text(test_source, encoding="utf-8")
+            script_directory = root / ".github" / "scripts"
+            script_directory.mkdir(parents=True)
+            extractor_path = script_directory / "extract_unittest_counts.py"
+            extractor_path.write_text(SCRIPT_PATH.read_text(encoding="utf-8"), encoding="utf-8")
+            bin_directory, wrapper_path = self.write_python_shim(root)
+            shell_path = root / "run_tests_step.sh"
+            shell_path.write_text(shell, encoding="utf-8")
+            private_log_path = root / "private.log"
+            env = {
+                "HOME": str(root),
+                "PATH": str(bin_directory) + os.pathsep + "/usr/bin" + os.pathsep + "/bin",
+                "RUNTIME_PRIVATE_LOG": str(private_log_path),
+                "GITHUB_SHA": "offline-workflow-shell-harness",
+                "HARNESS_REAL_PYTHON": sys.executable,
+                "HARNESS_PYTHON_WRAPPER": str(wrapper_path),
+                "UNITTEST_LOG_MUTATION": mutation,
+                "LC_ALL": "C.UTF-8",
+            }
+            result = subprocess.run(
+                ["/usr/bin/bash", str(shell_path)],
+                cwd=root,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=20,
+                check=False,
+            )
+            private_log = private_log_path.read_text(encoding="utf-8")
+            return result, private_log, shell
+
+    def test_extracted_fixture_is_the_exact_run_tests_shell_sequence(self):
+        workflow_text = WORKFLOW_PATH.read_text(encoding="utf-8")
+        shell = self.extracted_shell()
+        indented_shell = "".join(
+            f"          {line}\n" if line else "\n"
+            for line in shell.splitlines()
+        )
+        self.assertIn(indented_shell, workflow_text)
+        self.assertIn("test_status=0", shell)
+        self.assertIn("test_status=$?", shell)
+        self.assertLess(
+            shell.index('>> "$RUNTIME_PRIVATE_LOG" 2>&1'),
+            shell.index("extract_unittest_counts.py"),
+        )
+        self.assertLess(
+            shell.index("extract_unittest_counts.py"),
+            shell.index('if [ "$test_status" -eq 0 ]'),
+        )
+
+    def test_passing_workflow_shell_prints_exact_counts_and_success(self):
+        result, private_log, _shell = self.run_extracted_workflow_shell(
+            "import unittest\n"
+            "class Passing(unittest.TestCase):\n"
+            "    def test_one(self): pass\n"
+            "    def test_two(self): pass\n"
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(
+            result.stdout,
+            "Unit test counts: run=2 failures=0 errors=0 skipped=0\n"
+            "Unit tests passed.\n",
+        )
+        self.assertEqual(result.stderr, "")
+        self.assertIn("[WORKFLOW] unit tests for offline-workflow-shell-harness", private_log)
+
+    def test_failing_workflow_shell_prints_exact_counts_then_fails_closed(self):
+        private_detail = "PRIVATE_FAILURE_DETAIL_私有_test_secret_strategy"
+        result, private_log, _shell = self.run_extracted_workflow_shell(
+            "import unittest\n"
+            "class Failing(unittest.TestCase):\n"
+            f"    def test_failure(self): self.fail({private_detail!r})\n"
+            f"    def test_error(self): raise RuntimeError({private_detail!r})\n"
+            "    def test_passing(self): pass\n"
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(
+            result.stdout,
+            "Unit test counts: run=3 failures=1 errors=1 skipped=0\n"
+            "::error title=Unit tests failed::Detailed output was kept out of Actions "
+            "logs and sent to the private run-log webhook.\n",
+        )
+        self.assertEqual(result.stderr, "")
+        self.assertIn(private_detail, private_log)
+        public_output = result.stdout + result.stderr
+        self.assertNotIn(private_detail, public_output)
+        self.assertNotIn("test_secret_strategy", public_output)
+        self.assertNotIn("FAIL:", public_output)
+        self.assertNotIn("Traceback", public_output)
+
+    def test_skipped_workflow_shell_prints_exact_skipped_count(self):
+        private_reason = "PRIVATE_SKIP_REASON_test_secret_strategy"
+        result, private_log, _shell = self.run_extracted_workflow_shell(
+            "import unittest\n"
+            "class Skipped(unittest.TestCase):\n"
+            f"    @unittest.skip({private_reason!r})\n"
+            "    def test_skipped(self): pass\n"
+            "    def test_passing(self): pass\n"
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(
+            result.stdout,
+            "Unit test counts: run=2 failures=0 errors=0 skipped=1\n"
+            "Unit tests passed.\n",
+        )
+        self.assertEqual(result.stderr, "")
+        self.assertIn("OK (skipped=1)", private_log)
+        self.assertNotIn(private_reason, result.stdout + result.stderr)
+
+    def test_malformed_unittest_log_fails_closed_without_private_details(self):
+        result, private_log, _shell = self.run_extracted_workflow_shell(
+            "import unittest\n"
+            "class Passing(unittest.TestCase):\n"
+            "    def test_one(self): pass\n",
+            mutation="malformed-trailing",
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, self.counts_unavailable_annotation)
+        self.assertEqual(result.stderr, self.malformed_stderr)
+        self.assertIn("PRIVATE_MALFORMED_TRAILING_DETAIL", private_log)
+        self.assertNotIn("PRIVATE_MALFORMED_TRAILING_DETAIL", result.stdout + result.stderr)
+        self.assertNotIn("Unit test counts:", result.stdout)
+
+    def test_partial_unittest_log_fails_closed_without_private_details(self):
+        result, private_log, _shell = self.run_extracted_workflow_shell(
+            "import unittest\n"
+            "class Passing(unittest.TestCase):\n"
+            "    def test_one(self): pass\n",
+            mutation="partial",
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, self.counts_unavailable_annotation)
+        self.assertEqual(result.stderr, self.malformed_stderr)
+        self.assertEqual(private_log, "PRIVATE_PARTIAL_DETAIL\nRan 2 tests in 0.001s\n")
+        self.assertNotIn("PRIVATE_PARTIAL_DETAIL", result.stdout + result.stderr)
+        self.assertNotIn("Unit test counts:", result.stdout)
+
+    def test_empty_unittest_log_fails_closed(self):
+        result, private_log, _shell = self.run_extracted_workflow_shell(
+            "import unittest\n"
+            "class Passing(unittest.TestCase):\n"
+            "    def test_one(self): pass\n",
+            mutation="empty",
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, self.counts_unavailable_annotation)
+        self.assertEqual(result.stderr, self.malformed_stderr)
+        self.assertEqual(private_log, "")
+        self.assertNotIn("Unit test counts:", result.stdout)
 
 
 class UnitWorkflowPublicEvidenceTests(unittest.TestCase):
