@@ -70,16 +70,11 @@ jobs:
         timeout-minutes: 10
         # No marketplace or Discord credentials are provided to this step: the
         # suite mocks every external call, and a stray live request must fail.
-        run: |
-          printf '[WORKFLOW] unit tests for %s\n' "$GITHUB_SHA" > "$RUNTIME_PRIVATE_LOG"
-          # Detailed output (test names, simulated bot messages) stays out of the
-          # public job log and is delivered to the private run-log webhook.
-          if PYTHONUNBUFFERED=1 PYTHONIOENCODING=utf-8 python -X utf8 -m unittest discover -s tests -p "test_*.py" >> "$RUNTIME_PRIVATE_LOG" 2>&1; then
-            echo "Unit tests passed."
-          else
-            echo "::error title=Unit tests failed::Detailed output was kept out of Actions logs and sent to the private run-log webhook."
-            exit 1
-          fi
+        # Detailed output (test names, simulated bot messages) stays out of the
+        # public job log and is delivered to the private run-log webhook. The
+        # plaintext runner exposes only aggregate numeric counts and rejects
+        # zero-test discovery.
+        run: bash .github/scripts/run_unit_tests.sh
 
       - name: Verify the test run left the checkout unchanged
         id: worktree
