@@ -11,9 +11,9 @@ from typing import TextIO
 
 
 SEPARATOR = "-" * 70
-RAN_RE = re.compile(r"^Ran (?P<run>\d+) tests? in \d+(?:\.\d+)?s$")
+RAN_RE = re.compile(r"^Ran (?P<run>0|[1-9]\d*) tests? in (?:0|[1-9]\d*)\.\d{3}s$")
 STATUS_RE = re.compile(r"^(?P<status>OK|FAILED)(?: \((?P<details>.*)\))?$")
-DETAIL_RE = re.compile(r"^(?P<name>[A-Za-z ]+?)=(?P<count>\d+)$")
+DETAIL_RE = re.compile(r"^(?P<name>[A-Za-z ]+?)=(?P<count>0|[1-9]\d*)$")
 VALID_DETAIL_NAMES = {
     "failures",
     "errors",
