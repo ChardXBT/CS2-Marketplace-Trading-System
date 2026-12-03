@@ -238,6 +238,70 @@ class ConnectorStateMachineCrashRecoveryTests(unittest.TestCase):
             self.assertEqual(state_store.load(), {})
             self.assertEqual(connector.total_mutation_count(), 0)
 
+    def test_multiprocess_timeout_no_accept_crash_restarts_fail_closed_without_blind_retry(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            key = self.assert_crashed_at_write_ahead_point(
+                root,
+                crash_at="after_dispatch_before_response",
+                outcome="timeout_no_accept",
+                expected_status="DISPATCHED",
+                mutations_before=1,
+            )
+
+            results = self.run_recovery_processes(root, key, complete_snapshot=True)
+            self.assertEqual(results[0]["status"], "not_proven")
+            self.assertFalse(results[0]["winner"])
+            self.assertEqual(results[0]["reason"], "authoritative_observation_absent")
+            self.assertEqual(results[0]["mutation_count"], 1)
+
+            _, connector, intent_store, state_store = build_executor(root)
+            self.assertEqual(intent_store.get(key)["status"], "DISPATCHED")
+            self.assertEqual(state_store.load(), {})
+            self.assertEqual(connector.total_mutation_count(), 1)
+
+    def test_multiprocess_malformed_response_crash_recovers_from_authoritative_observation(self):
+        for outcome in ("malformed_after_accept", "non_json_after_accept"):
+            with self.subTest(outcome=outcome), tempfile.TemporaryDirectory() as tmpdir:
+                root = Path(tmpdir)
+                key = self.assert_crashed_at_write_ahead_point(
+                    root,
+                    crash_at="after_response_before_outcome_commit",
+                    outcome=outcome,
+                    expected_status="DISPATCHED",
+                    mutations_before=1,
+                )
+
+                results = self.run_recovery_processes(root, key, complete_snapshot=True)
+                self.assertEqual(results[0]["status"], "recovered")
+                self.assertTrue(results[0]["winner"])
+                self.assertEqual(results[0]["reason"], "authoritative_observation")
+                self.assertEqual(results[0]["mutation_count"], 1)
+                self.assert_completed_exactly_once(root, key, mutation_count=1)
+
+    def test_multiprocess_malformed_no_accept_crash_writes_no_success_row_without_authoritative_evidence(self):
+        for outcome in ("malformed_no_accept", "non_json_no_accept"):
+            with self.subTest(outcome=outcome), tempfile.TemporaryDirectory() as tmpdir:
+                root = Path(tmpdir)
+                key = self.assert_crashed_at_write_ahead_point(
+                    root,
+                    crash_at="after_response_before_outcome_commit",
+                    outcome=outcome,
+                    expected_status="DISPATCHED",
+                    mutations_before=1,
+                )
+
+                results = self.run_recovery_processes(root, key, complete_snapshot=True)
+                self.assertEqual(results[0]["status"], "not_proven")
+                self.assertFalse(results[0]["winner"])
+                self.assertEqual(results[0]["reason"], "authoritative_observation_absent")
+                self.assertEqual(results[0]["mutation_count"], 1)
+
+                _, connector, intent_store, state_store = build_executor(root)
+                self.assertEqual(intent_store.get(key)["status"], "DISPATCHED")
+                self.assertEqual(state_store.load(), {})
+                self.assertEqual(connector.total_mutation_count(), 1)
+
 
 if __name__ == "__main__":
     unittest.main()
