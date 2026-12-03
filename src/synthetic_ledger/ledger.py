@@ -433,6 +433,7 @@ def record_confirmation(
     if intent["state"] == "confirmed":
         existing = conn.execute("SELECT * FROM ledger_entry WHERE idempotency_key = ?", (key,)).fetchone()
         if existing is not None and _ledger_exact_match(existing, intent, evidence):
+            rebuild_projection(conn)
             return {
                 "status": "exact_duplicate",
                 "idempotency_key": key,
@@ -496,6 +497,7 @@ def record_confirmation(
                             """,
                             (evidence["external_transaction_id"], now, key),
                         )
+                    rebuild_projection(conn)
                 return classified
             raise
         except sqlite3.OperationalError as exc:
