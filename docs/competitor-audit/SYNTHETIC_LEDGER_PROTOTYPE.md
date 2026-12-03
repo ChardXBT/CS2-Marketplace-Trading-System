@@ -51,11 +51,20 @@ python -X utf8 tools/synthetic_ledger_prototype.py tests/fixtures/synthetic_ledg
 
 The command prints a redacted JSON summary containing migration versions, counts, and a state digest. It does not print per-row subjects, account scopes, amounts, external transaction IDs, or evidence digests. Passing `--db` keeps the temporary SQLite file so a second invocation can prove migration and import reruns stable.
 
+Run the isolated backup/restore/projection drill:
+
+```bash
+python -X utf8 tools/synthetic_ledger_recovery_drill.py tests/fixtures/synthetic_ledger/operations.json
+```
+
+The drill creates a temporary validated backup, deletes and rebuilds `projection_total`, restores the primary after simulated corruption and deletion, and prints only redacted counts, state digests, and statuses. Its repeat output is byte-stable for the same fixture because all timestamps, identities, database paths, and evidence are deterministic synthetic values.
+
 Run the prototype tests in a locked public checkout with:
 
 ```bash
 PYTHONPATH=. python -X utf8 tests/test_synthetic_ledger.py
 PYTHONPATH=. python -X utf8 tests/test_synthetic_ledger_failure_matrix.py
+PYTHONPATH=. python -X utf8 tests/test_synthetic_ledger_recovery_drill.py
 ```
 
 The tests use temporary directories, fake timestamps, generated evidence, local threads, and temporary SQLite backup files. They do not use network access or credentials.
