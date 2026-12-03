@@ -5,6 +5,8 @@ import importlib.util
 import io
 from pathlib import Path
 import re
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -121,6 +123,73 @@ class UnittestCountParserTests(unittest.TestCase):
             with self.subTest(text=text[-80:]):
                 with self.assertRaises(ValueError):
                     counter.parse_unittest_counts(text)
+
+
+class RealUnittestSummaryTests(unittest.TestCase):
+    def run_real_unittest(self, source):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            Path(temporary_directory, "test_generated.py").write_text(source, encoding="utf-8")
+            return subprocess.run(
+                [
+                    sys.executable,
+                    "-X",
+                    "utf8",
+                    "-m",
+                    "unittest",
+                    "discover",
+                    "-s",
+                    temporary_directory,
+                    "-p",
+                    "test_*.py",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+
+    def test_real_passing_unittest_summary_has_exact_counts(self):
+        result = self.run_real_unittest(
+            "import unittest\n"
+            "class Passing(unittest.TestCase):\n"
+            "    def test_one(self): pass\n"
+            "    def test_two(self): pass\n"
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            counter.parse_unittest_counts(result.stderr),
+            {"run": 2, "failures": 0, "errors": 0, "skipped": 0},
+        )
+
+    def test_real_failing_unittest_summary_has_exact_counts(self):
+        result = self.run_real_unittest(
+            "import unittest\n"
+            "class Failing(unittest.TestCase):\n"
+            "    def test_failure(self): self.fail('private detail')\n"
+            "    def test_error(self): raise RuntimeError('private error')\n"
+            "    def test_passing(self): pass\n"
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(
+            counter.parse_unittest_counts(result.stderr),
+            {"run": 3, "failures": 1, "errors": 1, "skipped": 0},
+        )
+        self.assertIn("test_failure", result.stderr)
+        self.assertNotIn("test_failure", counter.format_counts(counter.parse_unittest_counts(result.stderr)))
+
+    def test_real_skipped_unittest_summary_has_exact_counts(self):
+        result = self.run_real_unittest(
+            "import unittest\n"
+            "class Skipped(unittest.TestCase):\n"
+            "    @unittest.skip('private reason')\n"
+            "    def test_skipped(self): pass\n"
+            "    def test_passing(self): pass\n"
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            counter.parse_unittest_counts(result.stderr),
+            {"run": 2, "failures": 0, "errors": 0, "skipped": 1},
+        )
 
 
 class UnittestCountCliTests(unittest.TestCase):
