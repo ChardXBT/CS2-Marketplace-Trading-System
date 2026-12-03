@@ -11,8 +11,15 @@ import urllib.parse
 import requests
 
 
+_GITHUB_TOKEN_PATTERN = re.compile(
+    r"github_pat_[A-Za-z0-9_]{30,}"
+    r"|ghs_[0-9]+_eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+"
+    r"|(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}"
+)
+
+
 def redact_secrets(value: str, environment: dict[str, str] | None = None) -> str:
-    """Remove configured secrets and Discord webhook paths from log text."""
+    """Remove configured secrets, Discord webhook paths, and GitHub token shapes."""
     env = os.environ if environment is None else environment
     secrets: set[str] = set()
     for name in (
@@ -49,7 +56,7 @@ def redact_secrets(value: str, environment: dict[str, str] | None = None) -> str
         redacted,
         flags=re.IGNORECASE,
     )
-    return redacted
+    return _GITHUB_TOKEN_PATTERN.sub("[REDACTED_GITHUB_TOKEN]", redacted)
 
 
 def main() -> int:
