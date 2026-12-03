@@ -1,0 +1,31 @@
+{
+  "schema_version": "connector-state-machine-fixtures/1",
+  "raw_evidence": {
+    "api_key": "SYNTHETIC_SECRET_API_KEY_DO_NOT_USE",
+    "cookie": "SYNTHETIC_SECRET_COOKIE_DO_NOT_USE",
+    "authorization": "Bearer SYNTHETIC_SECRET_TOKEN_DO_NOT_USE",
+    "account_id": "synthetic-account-001",
+    "item_id": "synthetic-item-001",
+    "external_listing_id": "synthetic-external-listing-001",
+    "trade_offer_id": "synthetic-trade-offer-001",
+    "price_cents": 1000,
+    "strategy_note": "synthetic strategy value",
+    "nested": {
+      "session_token": "SYNTHETIC_SESSION_TOKEN_DO_NOT_USE",
+      "safe_operation": "create_listing",
+      "synthetic_fixture": true,
+      "canonical_event": "{\"account_id\":\"synthetic-account-001\",\"item_id\":\"synthetic-item-001\",\"price_cents\":1000,\"safe_operation\":\"create_listing\"}"
+    }
+  },
+  "sensitive_literals": [
+    "SYNTHETIC_SECRET_API_KEY_DO_NOT_USE",
+    "SYNTHETIC_SECRET_COOKIE_DO_NOT_USE",
+    "SYNTHETIC_SECRET_TOKEN_DO_NOT_USE",
+    "SYNTHETIC_SESSION_TOKEN_DO_NOT_USE",
+    "synthetic-account-001",
+    "synthetic-item-001",
+    "synthetic-external-listing-001",
+    "synthetic-trade-offer-001",
+    "synthetic strategy value"
+  ]
+}
