@@ -1143,29 +1143,30 @@ def execute_partial_batch_fixture(
     try:
         connector.create_batch(items, succeeded_before_transport_error)
     except PartialBatchTransportError as exc:
-        rows = state_store.load()
-        now = format_utc(clock.now())
-        for index, item in enumerate(exc.succeeded_items):
-            key = f"{batch_key}-row-{index}"
-            rows[key] = SaleAttempt(
-                key=key,
-                marketplace="synthetic-marketplace",
-                account_id="synthetic-account-001",
-                item_id=item,
-                state="LISTED",
-                created_at=now,
-                updated_at=now,
-                state_entered_at=now,
-                evidence=[
-                    {
-                        "source": "Reconciliation",
-                        "classification": "Recovered",
-                        "partial_batch": True,
-                        "observed_at": now,
-                    }
-                ],
-            )
-        state_store.save(rows)
+        with state_store.process_lock.locked():
+            rows = state_store.load()
+            now = format_utc(clock.now())
+            for index, item in enumerate(exc.succeeded_items):
+                key = f"{batch_key}-row-{index}"
+                rows[key] = SaleAttempt(
+                    key=key,
+                    marketplace="synthetic-marketplace",
+                    account_id="synthetic-account-001",
+                    item_id=item,
+                    state="LISTED",
+                    created_at=now,
+                    updated_at=now,
+                    state_entered_at=now,
+                    evidence=[
+                        {
+                            "source": "Reconciliation",
+                            "classification": "Recovered",
+                            "partial_batch": True,
+                            "observed_at": now,
+                        }
+                    ],
+                )
+            state_store.save(rows)
         unresolved = [item for item in items if item not in set(exc.succeeded_items)]
         return BatchResult(
             reconciled_items=list(exc.succeeded_items),
