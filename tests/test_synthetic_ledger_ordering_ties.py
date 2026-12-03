@@ -30,7 +30,7 @@ def canonical_payload_text(payload):
     return json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
 
 
-@unittest.skipIf(ledger is None, "requires the synthetic ledger implementation from PR #92")
+@unittest.skipIf(ledger is None, "requires the synthetic ledger implementation")
 class SyntheticLedgerOrderingTieTests(unittest.TestCase):
     def payload(self, amount_cents, evidence_digest):
         return {
