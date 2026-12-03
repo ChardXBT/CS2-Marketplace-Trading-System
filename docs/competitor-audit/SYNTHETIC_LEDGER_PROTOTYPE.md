@@ -57,7 +57,7 @@ Run the isolated backup/restore/projection drill:
 python -X utf8 tools/synthetic_ledger_recovery_drill.py tests/fixtures/synthetic_ledger/operations.json
 ```
 
-The drill creates a temporary validated backup, deletes and rebuilds `projection_total`, restores the primary after simulated corruption and deletion, and prints only redacted counts, state digests, and statuses. Its repeat output is byte-stable for the same fixture because all timestamps, identities, database paths, and evidence are deterministic synthetic values.
+The drill creates a temporary validated backup, deletes and rebuilds `projection_total`, restores the primary after simulated corruption and deletion, and prints only redacted counts, state digests, and statuses. Its repeat output is byte-stable for the same fixture because temporary database paths are excluded and all timestamps, identities, and evidence are deterministic synthetic values.
 
 Run the prototype tests in a locked public checkout with:
 

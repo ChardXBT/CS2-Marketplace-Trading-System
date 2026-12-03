@@ -135,7 +135,7 @@ def main() -> int:
     except LedgerValidationError as exc:
         print(f"error:{exc.code}", file=sys.stderr)
         return 2
-    except (OSError, sqlite3.Error, json.JSONDecodeError):
+    except (OSError, sqlite3.Error, json.JSONDecodeError, UnicodeDecodeError):
         print("error:recovery_drill_failed", file=sys.stderr)
         return 2
 
