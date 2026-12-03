@@ -399,11 +399,12 @@ class WorkflowShellHarnessTests(unittest.TestCase):
         )
 
     def test_passing_workflow_shell_prints_exact_counts_and_success(self):
+        private_detail = "PRIVATE_PASSING_OUTPUT_test_secret_strategy"
         result, private_log, _shell = self.run_extracted_workflow_shell(
             "import unittest\n"
             "class Passing(unittest.TestCase):\n"
             "    def test_one(self): pass\n"
-            "    def test_two(self): pass\n"
+            f"    def test_two(self): print({private_detail!r})\n"
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(
@@ -413,6 +414,8 @@ class WorkflowShellHarnessTests(unittest.TestCase):
         )
         self.assertEqual(result.stderr, "")
         self.assertIn("[WORKFLOW] unit tests for offline-workflow-shell-harness", private_log)
+        self.assertIn(private_detail, private_log)
+        self.assertNotIn(private_detail, result.stdout + result.stderr)
 
     def test_failing_workflow_shell_prints_exact_counts_then_fails_closed(self):
         private_detail = "PRIVATE_FAILURE_DETAIL_私有_test_secret_strategy"
@@ -439,13 +442,13 @@ class WorkflowShellHarnessTests(unittest.TestCase):
         self.assertNotIn("Traceback", public_output)
 
     def test_skipped_workflow_shell_prints_exact_skipped_count(self):
-        private_reason = "PRIVATE_SKIP_REASON_test_secret_strategy"
+        private_detail = "PRIVATE_SKIPPED_RUN_OUTPUT_test_secret_strategy"
         result, private_log, _shell = self.run_extracted_workflow_shell(
             "import unittest\n"
             "class Skipped(unittest.TestCase):\n"
-            f"    @unittest.skip({private_reason!r})\n"
+            "    @unittest.skip('private reason')\n"
             "    def test_skipped(self): pass\n"
-            "    def test_passing(self): pass\n"
+            f"    def test_passing(self): print({private_detail!r})\n"
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(
@@ -455,7 +458,8 @@ class WorkflowShellHarnessTests(unittest.TestCase):
         )
         self.assertEqual(result.stderr, "")
         self.assertIn("OK (skipped=1)", private_log)
-        self.assertNotIn(private_reason, result.stdout + result.stderr)
+        self.assertIn(private_detail, private_log)
+        self.assertNotIn(private_detail, result.stdout + result.stderr)
 
     def test_malformed_unittest_log_fails_closed_without_private_details(self):
         result, private_log, _shell = self.run_extracted_workflow_shell(
