@@ -40,7 +40,8 @@ jobs:
       - name: Announce pending egress allowlist
         timeout-minutes: 1
         run: |
-          echo "::notice title=Harden-Runner audit mode::Block mode is a separate follow-up; intended allowlist: github.com, *.githubusercontent.com, pypi.org, files.pythonhosted.org, archive.ubuntu.com, security.ubuntu.com, csfloat.com, discord.com"
+          # Keep synchronized with tests/test_egress_allowlist_inventory.py.
+          echo "::notice title=Harden-Runner audit mode::Block mode is a separate follow-up; intended allowlist: github.com, *.githubusercontent.com, api.github.com, pypi.org, files.pythonhosted.org, archive.ubuntu.com, azure.archive.ubuntu.com, security.ubuntu.com, mirrors.edge.kernel.org, dns.google, cloudflare-dns.com, csfloat.com, discord.com"
 
       - name: Check dispatch freshness
         id: admission
