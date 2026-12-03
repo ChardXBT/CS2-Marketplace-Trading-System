@@ -35,3 +35,8 @@ docs/images/** !filter !diff
 # Public, strategy-free documentation consistency tests. This file reads only
 # plaintext README/workflow version metadata and must remain reviewable on GitHub.
 /tests/test_python_version_docs.py !filter !diff
+
+# Public, strategy-free workflow shell regression tests. This file reads only
+# plaintext workflow metadata and uses anonymous local stubs; it must remain
+# reviewable on GitHub.
+/tests/test_monitor_clock_skew.py !filter !diff
