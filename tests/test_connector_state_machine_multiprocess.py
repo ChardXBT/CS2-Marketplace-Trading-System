@@ -85,6 +85,14 @@ class RaceInstrumentedIntentStore(harness.IntentStore):
         return super()._save(intents)
 
 
+class RaceInstrumentedSaleAttemptStore(harness.JsonSaleAttemptStore):
+    """Row store with delayed writes so simultaneous processes expose lost-update races."""
+
+    def save(self, rows):
+        time.sleep(0.05)
+        return super().save(rows)
+
+
 def executor_worker(root, worker_index, intent, changed_price):
     result_path = Path(root) / f"executor-result-{worker_index}.json"
     try:
@@ -96,7 +104,7 @@ def executor_worker(root, worker_index, intent, changed_price):
             local_intent["payload"]["price_cents"] = fixture["changed_price_cents"]
 
         intent_store = RaceInstrumentedIntentStore(Path(root) / "intents")
-        state_store = harness.JsonSaleAttemptStore(Path(root) / "attempts")
+        state_store = RaceInstrumentedSaleAttemptStore(Path(root) / "attempts")
         connector = SlowFakeConnector()
         executor = harness.WriteAheadExecutor(intent_store, state_store, connector, make_clock())
         outcome = executor.execute(local_intent)
@@ -181,12 +189,14 @@ def read_process_result(path):
 
 
 class ConnectorStateMachineMultiprocessTests(unittest.TestCase):
-    def run_executor_pair(self, root, changed_flags):
+    def run_executor_pair(self, root, changed_flags, intents=None):
         ctx = fork_context(self)
         fixture = load_fixture("connector_outcomes.json")
         intent = copy.deepcopy(fixture["create_intent"])
+        if intents is None:
+            intents = [intent, intent]
         processes = [
-            ctx.Process(target=executor_worker, args=(str(root), index, intent, changed_flags[index]))
+            ctx.Process(target=executor_worker, args=(str(root), index, intents[index], changed_flags[index]))
             for index in range(2)
         ]
         run_processes(self, processes)
@@ -224,6 +234,27 @@ class ConnectorStateMachineMultiprocessTests(unittest.TestCase):
             self.assertEqual(stored["status"], "COMPLETED")
             self.assertEqual(stored["conflict"], "payload_hash_mismatch")
             self.assertEqual(len(state_store.load()), 1)
+
+    def test_multiprocess_distinct_intents_preserve_both_rows(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            (root / "barrier").mkdir()
+            fixture = load_fixture("connector_outcomes.json")
+            first = copy.deepcopy(fixture["create_intent"])
+            second = copy.deepcopy(fixture["create_intent"])
+            second["key"] = first["key"] + "-second"
+            second["item_id"] = first["item_id"] + "-second"
+            second["payload"]["item_id"] = second["item_id"]
+
+            results = self.run_executor_pair(root, [False, False], [first, second])
+            self.assertEqual(sorted(result["outcome"] for result in results), ["completed", "completed"])
+            self.assertEqual(sum(result["mutations"] for result in results), 2)
+
+            intent_store = harness.IntentStore(root / "intents")
+            state_store = harness.JsonSaleAttemptStore(root / "attempts")
+            self.assertEqual(intent_store.get(first["key"])["status"], "COMPLETED")
+            self.assertEqual(intent_store.get(second["key"])["status"], "COMPLETED")
+            self.assertEqual(len(state_store.load()), 2)
 
     def test_multiprocess_transition_attempts_have_single_winner(self):
         with tempfile.TemporaryDirectory() as tmpdir:

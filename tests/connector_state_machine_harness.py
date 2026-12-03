@@ -11,6 +11,7 @@ import copy
 import hashlib
 import json
 import os
+import sqlite3
 import threading
 import time
 from contextlib import contextmanager
@@ -18,11 +19,6 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
-
-try:
-    import fcntl
-except ImportError:  # pragma: no cover - exercised only on platforms without POSIX flock
-    fcntl = None
 
 
 VALID_STATES = {
@@ -261,24 +257,24 @@ class SaleAttempt:
 
 
 class CrossProcessWriteLock:
-    """Reentrant exclusive file lock for independent offline test processes.
+    """Reentrant exclusive database-file lock for independent offline test processes.
 
-    POSIX flock locks are owned by the operating-system process, so a crash or
-    os._exit releases the lock even when the lock file itself remains. Platforms
-    without flock fail closed instead of silently allowing unsynchronized writes.
+    SQLite file locks are owned by the operating-system process, so a crash or
+    os._exit releases the lock even when the lock database file itself remains.
+    Locking errors fail closed instead of silently allowing unsynchronized writes.
     """
 
     def __init__(self, path: Path, timeout_seconds: float = 5.0):
+        if not isinstance(timeout_seconds, (int, float)) or timeout_seconds <= 0:
+            raise ValidationError("cross-process lock timeout must be positive seconds")
         self.path = Path(path)
-        self.timeout_seconds = timeout_seconds
+        self.timeout_seconds = float(timeout_seconds)
         self._condition = threading.Condition()
         self._owner_thread: int | None = None
         self._depth = 0
-        self._fd: int | None = None
+        self._connection: sqlite3.Connection | None = None
 
     def acquire(self) -> None:
-        if fcntl is None:
-            raise CrossProcessLockError("cross-process file locking is unavailable on this platform")
         thread_id = threading.get_ident()
         deadline = time.monotonic() + self.timeout_seconds
         with self._condition:
@@ -292,38 +288,43 @@ class CrossProcessWriteLock:
                 self._condition.wait(min(remaining, 0.05))
 
             self.path.parent.mkdir(parents=True, exist_ok=True)
-            fd = os.open(self.path, os.O_RDWR | os.O_CREAT, 0o666)
+            connection: sqlite3.Connection | None = None
             try:
-                while True:
-                    try:
-                        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                        break
-                    except BlockingIOError as exc:
-                        if time.monotonic() >= deadline:
-                            raise CrossProcessLockTimeout("timed out waiting for cross-process write lock") from exc
-                        time.sleep(0.01)
-                self._fd = fd
-                self._owner_thread = thread_id
-                self._depth = 1
-            except Exception:
-                os.close(fd)
-                raise
+                connection = sqlite3.connect(
+                    self.path,
+                    timeout=max(0.001, deadline - time.monotonic()),
+                    isolation_level=None,
+                )
+                connection.execute("BEGIN EXCLUSIVE")
+            except sqlite3.OperationalError as exc:
+                if connection is not None:
+                    connection.close()
+                if "locked" in str(exc).lower():
+                    raise CrossProcessLockTimeout("timed out waiting for cross-process write lock") from exc
+                raise CrossProcessLockError(f"cross-process write lock failed closed: {exc}") from exc
+            except sqlite3.Error as exc:
+                if connection is not None:
+                    connection.close()
+                raise CrossProcessLockError(f"cross-process write lock failed closed: {exc}") from exc
+            self._connection = connection
+            self._owner_thread = thread_id
+            self._depth = 1
 
     def release(self) -> None:
         thread_id = threading.get_ident()
         with self._condition:
-            if self._depth == 0 or self._owner_thread != thread_id or self._fd is None:
+            if self._depth == 0 or self._owner_thread != thread_id or self._connection is None:
                 raise CrossProcessLockError("cross-process write lock released by a non-owner")
             self._depth -= 1
             if self._depth > 0:
                 return
-            fd = self._fd
-            self._fd = None
+            connection = self._connection
+            self._connection = None
             self._owner_thread = None
             try:
-                fcntl.flock(fd, fcntl.LOCK_UN)
+                connection.execute("ROLLBACK")
             finally:
-                os.close(fd)
+                connection.close()
                 self._condition.notify_all()
 
     @contextmanager
@@ -398,6 +399,18 @@ class JsonSaleAttemptStore:
             rows[key] = next_row
             self.save(rows)
             return result
+
+    def upsert_row(self, key: str, factory: Callable[[], SaleAttempt]) -> SaleAttempt:
+        with self._lock, self.process_lock.locked():
+            rows = self.load()
+            if key in rows:
+                return rows[key]
+            row = factory()
+            if not isinstance(row, SaleAttempt) or row.key != key:
+                raise ValidationError("row factory must return a SaleAttempt for the requested key")
+            rows[key] = row
+            self.save(rows)
+            return row
 
 
 class IntentStore:
@@ -1033,36 +1046,34 @@ class WriteAheadExecutor:
         return MutationOutcome("completed")
 
     def _write_listing_row(self, intent: dict[str, Any], external_id: str) -> SaleAttempt:
-        rows = self.state_store.load()
         key = "synthetic-attempt-for-" + intent["key"]
-        if key in rows:
-            return rows[key]
-        now = format_utc(self.clock.now())
-        row = SaleAttempt(
-            key=key,
-            marketplace=intent["marketplace"],
-            account_id=intent["account_id"],
-            item_id=intent["item_id"],
-            state="LISTED",
-            external_listing_id=external_id,
-            payload_hash=intent_payload_hash(intent),
-            price_cents=intent.get("price_cents"),
-            created_at=now,
-            updated_at=now,
-            state_entered_at=now,
-            evidence=[
-                {
-                    "source": "AccountAction",
-                    "operation": intent["operation"],
-                    "classification": "Advanced",
-                    "observed_at": now,
-                    "causal_timestamp": now,
-                }
-            ],
-        )
-        rows[key] = row
-        self.state_store.save(rows)
-        return row
+
+        def build_row() -> SaleAttempt:
+            now = format_utc(self.clock.now())
+            return SaleAttempt(
+                key=key,
+                marketplace=intent["marketplace"],
+                account_id=intent["account_id"],
+                item_id=intent["item_id"],
+                state="LISTED",
+                external_listing_id=external_id,
+                payload_hash=intent_payload_hash(intent),
+                price_cents=intent.get("price_cents"),
+                created_at=now,
+                updated_at=now,
+                state_entered_at=now,
+                evidence=[
+                    {
+                        "source": "AccountAction",
+                        "operation": intent["operation"],
+                        "classification": "Advanced",
+                        "observed_at": now,
+                        "causal_timestamp": now,
+                    }
+                ],
+            )
+
+        return self.state_store.upsert_row(key, build_row)
 
     def diagnose_intent(self, key: str, complete_snapshot: bool) -> str:
         intent = self.intent_store.get(key)
