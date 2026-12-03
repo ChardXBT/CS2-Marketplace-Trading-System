@@ -58,6 +58,12 @@ class PrivateLogTokenFormatTests(unittest.TestCase):
         self.assertIn("noise lowercase", redacted)
         self.assertIn("next line", redacted)
 
+    def test_duplicate_tokens_are_all_redacted(self):
+        token = classic_token("gho")
+        redacted = send_private_log.redact_secrets(f"{token}\n{token}", {})
+        self.assertNotIn(token, redacted)
+        self.assertEqual(redacted.count("[REDACTED_GITHUB_TOKEN]"), 2)
+
     def test_short_and_non_token_lookalikes_are_not_redacted(self):
         short_classic = f"ghp_{'a' * 19}"
         short_fine_grained = f"github_pat_{'a' * 29}"
