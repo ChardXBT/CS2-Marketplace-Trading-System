@@ -41,6 +41,12 @@ narrower than the encrypted artifact schemas.
 A receipt is one UTF-8 JSON object. The schema is closed: unknown fields are
 errors rather than ignored extensions. Unknown schema versions fail closed.
 
+The reference receipt-file checker accepts at most 65,536 bytes (64 KiB) of
+UTF-8 encoded input per receipt file. This is a byte bound, not a character
+count, and insignificant whitespace still counts toward it. The checker uses a
+bounded read and rejects a larger file with `receipt_too_large` before UTF-8
+decoding or JSON parsing; an oversize receipt is not partially ingested.
+
 Required top-level fields, with no additional fields:
 
 ```json
@@ -148,6 +154,7 @@ Consumers evaluate receipts as an append-only stream:
 4. A different attempt is a different run even when `run_id` is the same.
 5. `schema_version` other than `bid-sync-receipt/1` is `unsupported_schema_version`. A consumer must not inspect unknown-version fields, infer meaning from them, or treat the receipt as partial evidence.
 6. Invalid JSON, duplicate JSON object keys, missing fields, nulls in required typed positions, booleans in integer positions, negative values, values above the JSON safe integer limit, unexpected fields, duplicate artifact paths, mismatched artifact identities and non-UTC timestamps all fail closed.
+7. A receipt file larger than 65,536 bytes fails closed as `receipt_too_large` before decoding or parsing and is not part of the ingested stream.
 
 Canonical comparison for exact duplicates uses JSON object keys sorted
 recursively, UTF-8, no insignificant whitespace, and the shortest non-ASCII
@@ -180,7 +187,7 @@ The synthetic fixture matrix covers:
 - exact duplicate run receipt as idempotent;
 - conflicting duplicate run receipt as fail-closed;
 - unknown receipt version as fail-closed;
-- empty artifact lists, malformed and deeply nested JSON, duplicate JSON object keys, missing and null fields, wrong types, zero, negative and huge integers, unicode and empty identity strings, out-of-order duplicate ingestion, timezone offsets, artifact path/run mismatch, duplicate artifact paths, uppercase digests, and closed-schema extra fields.
+- empty artifact lists, zero-byte files, malformed and deeply nested JSON, duplicate JSON object keys, missing and null fields, wrong types, zero, negative and huge integers, unicode and empty identity strings, out-of-order duplicate ingestion, timezone offsets, artifact path/run mismatch, duplicate artifact paths, uppercase digests, closed-schema extra fields, exact input-cap acceptance, cap-plus-one-byte rejection, multibyte UTF-8 byte-boundary rejection, and malformed oversize fail-closed behavior.
 
 ## Remaining public-schema gap and falsifiable next experiment
 

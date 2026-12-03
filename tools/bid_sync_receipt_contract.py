@@ -15,7 +15,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from src.bid_sync_receipts.contract import ingest_receipts, loads_receipt_json
+from src.bid_sync_receipts.contract import MAX_RECEIPT_BYTES, ingest_receipts, loads_receipt_json
 
 
 def main() -> int:
@@ -27,7 +27,19 @@ def main() -> int:
     errors = []
     for index, path in enumerate(args.receipts):
         try:
-            receipt = loads_receipt_json(path.read_text(encoding="utf-8"))
+            with path.open("rb") as receipt_file:
+                encoded_receipt = receipt_file.read(MAX_RECEIPT_BYTES + 1)
+            if len(encoded_receipt) > MAX_RECEIPT_BYTES:
+                errors.append(
+                    {
+                        "index": index,
+                        "code": "receipt_too_large",
+                        "path": str(path),
+                        "message": f"receipt input exceeds {MAX_RECEIPT_BYTES} bytes",
+                    }
+                )
+                continue
+            receipt = loads_receipt_json(encoded_receipt.decode("utf-8"))
         except (OSError, ValueError, RecursionError) as exc:
             errors.append(
                 {
@@ -52,7 +64,7 @@ def main() -> int:
 
     summary["errors"] = errors + remapped_errors
     summary["error_count"] = len(summary["errors"])
-    summary["unreadable_count"] = len(errors)
+    summary["unreadable_count"] = sum(error["code"] == "unreadable_receipt" for error in errors)
     print(json.dumps(summary, sort_keys=True, separators=(",", ":")))
     return 1 if summary["error_count"] else 0
 

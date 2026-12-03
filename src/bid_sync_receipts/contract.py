@@ -17,6 +17,7 @@ REPOSITORY = "ChardXBT/CS2-Marketplace-Trading-System"
 WORKFLOW = "CSFloat Hourly Monitor"
 MAX_JSON_SAFE_INTEGER = 2**53 - 1
 MAX_INCOMPLETE_REASON_CHARS = 4096
+MAX_RECEIPT_BYTES = 64 * 1024
 
 ARTIFACT_VERSIONS = {
     "order_book_jsonl_gz": "order-book-jsonl/1",
