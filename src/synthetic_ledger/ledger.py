@@ -543,6 +543,7 @@ def execute_operation(
                 "payload_hash": intent["payload_hash"],
                 "automation_blocked": True,
             }
+        rebuild_projection(conn)
         return {
             "status": "exact_duplicate",
             "idempotency_key": key,
