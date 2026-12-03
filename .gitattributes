@@ -32,6 +32,10 @@ docs/images/** !filter !diff
 /tests/fixtures/bid_sync_receipts/** !filter !diff
 /tools/bid_sync_receipt_contract.py !filter !diff
 
+# Public, strategy-free private-log reporter tests. These synthetic tests use
+# temporary local logs only and must remain reviewable on GitHub.
+/tests/test_private_log_bounds.py !filter !diff
+
 # Public, strategy-free documentation consistency tests. This file reads only
 # plaintext README/workflow version metadata and must remain reviewable on GitHub.
 /tests/test_python_version_docs.py !filter !diff
