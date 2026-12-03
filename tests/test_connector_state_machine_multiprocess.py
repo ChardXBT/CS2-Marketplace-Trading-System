@@ -298,11 +298,12 @@ class ConnectorStateMachineMultiprocessTests(unittest.TestCase):
             self.assertEqual(process.exitcode, 0)
 
             restarted_store = harness.JsonSaleAttemptStore(root / "attempts")
-            replacement = make_row(state="LISTED")
+            temporary = restarted_store.path.with_name(restarted_store.path.name + ".tmp")
+            self.assertEqual(temporary.read_text(encoding="utf-8"), '{"synthetic-partial-write":')
+            replacement = make_row(state="CANCELLED")
             restarted_store.save({replacement.key: replacement})
             loaded = restarted_store.load()[replacement.key]
-            self.assertEqual(loaded.state, "LISTED")
-            temporary = restarted_store.path.with_name(restarted_store.path.name + ".tmp")
+            self.assertEqual(loaded.state, "CANCELLED")
             self.assertFalse(temporary.exists(), "abandoned partial temporary write was not recovered")
 
 
