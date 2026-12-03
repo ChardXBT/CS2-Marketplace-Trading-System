@@ -257,15 +257,314 @@ def canonical_base_values(increment, max_total=TOTAL_HI):
     yield from range(increment, max_total + 1, increment)
 
 
-def forward_reachability_exact(
-    increment, lo=TOTAL_LO, hi=TOTAL_HI, publisher_cap=0, platform_cap=0
+def arbitrary_positive_base_values(max_total=TOTAL_HI):
+    """Every positive integer base_amt input in the bounded synthetic domain."""
+    yield from range(MARKET_MINIMUM, max_total + 1)
+
+
+def forward_reachability_for_bases(
+    purchase_price,
+    base_values,
+    increment,
+    lo=TOTAL_LO,
+    hi=TOTAL_HI,
+    publisher_cap=0,
+    platform_cap=0,
 ):
     by_total = {}
-    for base in canonical_base_values(increment, hi):
-        total = purchase_price_exact(base, increment, publisher_cap, platform_cap)
+    for base in base_values:
+        total = purchase_price(base, increment, publisher_cap, platform_cap)
         if lo <= total <= hi and total not in by_total:
             by_total[total] = base
     return by_total
+
+
+def forward_reachability_exact(
+    increment, lo=TOTAL_LO, hi=TOTAL_HI, publisher_cap=0, platform_cap=0
+):
+    return forward_reachability_for_bases(
+        purchase_price_exact,
+        canonical_base_values(increment, hi),
+        increment,
+        lo,
+        hi,
+        publisher_cap,
+        platform_cap,
+    )
+
+
+def forward_reachability_arbitrary_exact(
+    increment, lo=TOTAL_LO, hi=TOTAL_HI, publisher_cap=0, platform_cap=0
+):
+    return forward_reachability_for_bases(
+        purchase_price_exact,
+        arbitrary_positive_base_values(hi),
+        increment,
+        lo,
+        hi,
+        publisher_cap,
+        platform_cap,
+    )
+
+
+def forward_reachability_javascript_shaped(
+    increment, lo=TOTAL_LO, hi=TOTAL_HI, publisher_cap=0, platform_cap=0
+):
+    return forward_reachability_for_bases(
+        purchase_price_javascript_shaped,
+        canonical_base_values(increment, hi),
+        increment,
+        lo,
+        hi,
+        publisher_cap,
+        platform_cap,
+    )
+
+
+def forward_reachability_arbitrary_javascript_shaped(
+    increment, lo=TOTAL_LO, hi=TOTAL_HI, publisher_cap=0, platform_cap=0
+):
+    return forward_reachability_for_bases(
+        purchase_price_javascript_shaped,
+        arbitrary_positive_base_values(hi),
+        increment,
+        lo,
+        hi,
+        publisher_cap,
+        platform_cap,
+    )
+
+
+def compare_reachability_models(canonical, arbitrary, lo=TOTAL_LO, hi=TOTAL_HI):
+    """Compare canonical-valid and arbitrary-positive forward reachability."""
+    canonical_totals = set(canonical)
+    arbitrary_totals = set(arbitrary)
+    both = canonical_totals & arbitrary_totals
+    canonical_only = canonical_totals - arbitrary_totals
+    arbitrary_only = arbitrary_totals - canonical_totals
+    totals = set(range(lo, hi + 1))
+    unreachable = totals - arbitrary_totals
+    first_arbitrary_only = None
+    if arbitrary_only:
+        total = min(arbitrary_only)
+        first_arbitrary_only = {
+            "total": total,
+            "arbitrary_base": arbitrary[total],
+            "arbitrary_base_forward_total": total,
+        }
+    first_canonical_only = None
+    if canonical_only:
+        total = min(canonical_only)
+        first_canonical_only = {
+            "total": total,
+            "canonical_base": canonical[total],
+            "canonical_base_forward_total": total,
+        }
+    return {
+        "cases": hi - lo + 1,
+        "canonical_reachable": len(canonical_totals),
+        "arbitrary_reachable": len(arbitrary_totals),
+        "canonical_and_arbitrary_reachable": len(both),
+        "canonical_only_reachable": len(canonical_only),
+        "arbitrary_only_reachable": len(arbitrary_only),
+        "unreachable_either_way": len(unreachable),
+        "first_arbitrary_only": first_arbitrary_only,
+        "first_canonical_only": first_canonical_only,
+        "first_unreachable_either_way": {"total": min(unreachable)} if unreachable else None,
+    }
+
+
+def compare_reachability_models_exact(
+    increment, lo=TOTAL_LO, hi=TOTAL_HI, publisher_cap=0, platform_cap=0
+):
+    return compare_reachability_models(
+        forward_reachability_exact(increment, lo, hi, publisher_cap, platform_cap),
+        forward_reachability_arbitrary_exact(increment, lo, hi, publisher_cap, platform_cap),
+        lo,
+        hi,
+    )
+
+
+def empty_reachability_summary():
+    return {
+        "cases": 0,
+        "canonical_reachable": 0,
+        "arbitrary_reachable": 0,
+        "canonical_and_arbitrary_reachable": 0,
+        "canonical_only_reachable": 0,
+        "arbitrary_only_reachable": 0,
+        "unreachable_either_way": 0,
+        "first_arbitrary_only": None,
+        "first_canonical_only": None,
+        "first_unreachable_either_way": None,
+    }
+
+
+def add_reachability_result(summary, result):
+    for key in (
+        "cases",
+        "canonical_reachable",
+        "arbitrary_reachable",
+        "canonical_and_arbitrary_reachable",
+        "canonical_only_reachable",
+        "arbitrary_only_reachable",
+        "unreachable_either_way",
+    ):
+        summary[key] += result[key]
+    for key in ("first_arbitrary_only", "first_canonical_only", "first_unreachable_either_way"):
+        if summary[key] is None and result[key] is not None:
+            summary[key] = result[key] | {
+                "increment": result["increment"],
+                "scenario": result["scenario"],
+            }
+
+
+def summarize_reachability_models_cap_scenarios_exact(increments, lo=TOTAL_LO, hi=TOTAL_HI):
+    increments = list(increments)
+    summary = empty_reachability_summary() | {
+        "increments": len(increments),
+        "scenarios_per_increment": len(cap_scenarios(increments[0])) if increments else 0,
+        "per_scenario": {},
+    }
+    for increment in increments:
+        for scenario in cap_scenarios(increment):
+            result = compare_reachability_models_exact(
+                increment,
+                lo,
+                hi,
+                publisher_cap=scenario.publisher_cap,
+                platform_cap=scenario.platform_cap,
+            ) | {
+                "increment": increment,
+                "scenario": scenario.name,
+                "publisher_cap": scenario.publisher_cap,
+                "platform_cap": scenario.platform_cap,
+            }
+            summary["per_scenario"][f"{increment}:{scenario.name}"] = result
+            add_reachability_result(summary, result)
+    return summary
+
+
+def forward_reachability_exact_and_javascript_for_bases(
+    base_values,
+    increment,
+    lo=TOTAL_LO,
+    hi=TOTAL_HI,
+    publisher_cap=0,
+    platform_cap=0,
+):
+    exact_by_total = {}
+    javascript_by_total = {}
+    forward_differences = 0
+    first_forward_difference = None
+    for base in base_values:
+        exact_total = purchase_price_exact(base, increment, publisher_cap, platform_cap)
+        javascript_total = purchase_price_javascript_shaped(
+            base, increment, publisher_cap, platform_cap
+        )
+        if exact_total != javascript_total:
+            forward_differences += 1
+            if first_forward_difference is None:
+                first_forward_difference = {
+                    "base": base,
+                    "exact_total": exact_total,
+                    "javascript_shaped_total": javascript_total,
+                }
+        if lo <= exact_total <= hi and exact_total not in exact_by_total:
+            exact_by_total[exact_total] = base
+        if lo <= javascript_total <= hi and javascript_total not in javascript_by_total:
+            javascript_by_total[javascript_total] = base
+    return exact_by_total, javascript_by_total, forward_differences, first_forward_difference
+
+
+def reachability_classification(total, canonical, arbitrary):
+    in_canonical = total in canonical
+    in_arbitrary = total in arbitrary
+    if in_canonical and in_arbitrary:
+        return "canonical_and_arbitrary"
+    if in_canonical:
+        return "canonical_only"
+    if in_arbitrary:
+        return "arbitrary_only"
+    return "unreachable_either_way"
+
+
+def compare_reachability_models_javascript_shaped_with_exact(
+    increments, lo=TOTAL_LO, hi=TOTAL_HI
+):
+    increments = list(increments)
+    comparison = {
+        "increments": len(increments),
+        "scenarios_per_increment": len(cap_scenarios(increments[0])) if increments else 0,
+        "cases": 0,
+        "base_input_cases": 0,
+        "same_base_forward_differences": 0,
+        "canonical_reachability_differences": 0,
+        "arbitrary_reachability_differences": 0,
+        "classification_differences": 0,
+        "first_forward_difference": None,
+        "first_classification_difference": None,
+    }
+    for increment in increments:
+        for scenario in cap_scenarios(increment):
+            exact_canonical, javascript_canonical, _, _ = (
+                forward_reachability_exact_and_javascript_for_bases(
+                    canonical_base_values(increment, hi),
+                    increment,
+                    lo,
+                    hi,
+                    scenario.publisher_cap,
+                    scenario.platform_cap,
+                )
+            )
+            (
+                exact_arbitrary,
+                javascript_arbitrary,
+                forward_differences,
+                first_forward_difference,
+            ) = forward_reachability_exact_and_javascript_for_bases(
+                arbitrary_positive_base_values(hi),
+                increment,
+                lo,
+                hi,
+                scenario.publisher_cap,
+                scenario.platform_cap,
+            )
+            comparison["base_input_cases"] += hi - MARKET_MINIMUM + 1
+            comparison["same_base_forward_differences"] += forward_differences
+            if (
+                comparison["first_forward_difference"] is None
+                and first_forward_difference is not None
+            ):
+                comparison["first_forward_difference"] = first_forward_difference | {
+                    "increment": increment,
+                    "scenario": scenario.name,
+                }
+            for total in range(lo, hi + 1):
+                exact_class = reachability_classification(total, exact_canonical, exact_arbitrary)
+                javascript_class = reachability_classification(
+                    total, javascript_canonical, javascript_arbitrary
+                )
+                comparison["cases"] += 1
+                comparison["canonical_reachability_differences"] += (
+                    total in exact_canonical
+                ) != (total in javascript_canonical)
+                comparison["arbitrary_reachability_differences"] += (
+                    total in exact_arbitrary
+                ) != (total in javascript_arbitrary)
+                if exact_class != javascript_class:
+                    comparison["classification_differences"] += 1
+                    if comparison["first_classification_difference"] is None:
+                        comparison["first_classification_difference"] = {
+                            "increment": increment,
+                            "scenario": scenario.name,
+                            "total": total,
+                            "exact_classification": exact_class,
+                            "javascript_shaped_classification": javascript_class,
+                            "exact_arbitrary_base": exact_arbitrary.get(total),
+                            "javascript_shaped_arbitrary_base": javascript_arbitrary.get(total),
+                        }
+    return comparison
 
 
 def result_example(result):
@@ -488,6 +787,35 @@ def compare_cap_scenarios_with_exact(increments, lo=TOTAL_LO, hi=TOTAL_HI):
     return comparison
 
 
+def positive_base_named_example(total, increment, publisher_cap=0, platform_cap=0):
+    canonical = forward_reachability_exact(
+        increment, publisher_cap=publisher_cap, platform_cap=platform_cap
+    )
+    arbitrary = forward_reachability_arbitrary_exact(
+        increment, publisher_cap=publisher_cap, platform_cap=platform_cap
+    )
+    result = inverse_exact(total, increment, publisher_cap, platform_cap)
+    return {
+        "total": total,
+        "increment": increment,
+        "publisher_cap": publisher_cap,
+        "platform_cap": platform_cap,
+        "classification": reachability_classification(total, canonical, arbitrary),
+        "canonical_reachable": total in canonical,
+        "arbitrary_reachable": total in arbitrary,
+        "arbitrary_base": arbitrary.get(total),
+        "arbitrary_base_forward_total": (
+            purchase_price_exact(arbitrary[total], increment, publisher_cap, platform_cap)
+            if total in arbitrary
+            else None
+        ),
+        "inverse": result_example(result),
+        "inverse_candidate_is_canonical": (
+            result.candidate == MARKET_MINIMUM or result.candidate % increment == 0
+        ),
+    }
+
+
 def named_examples():
     examples = {}
     for increment, total in ((2, 82), (40, 120), (100, 300), (1000, 3000)):
@@ -513,6 +841,11 @@ def named_examples():
         "exact": result_example(exact_float),
         "javascript_shaped": result_example(js_float),
     }
+    examples["uncapped_increment_2_total_22_arbitrary_only"] = positive_base_named_example(22, 2)
+    examples["uncapped_increment_2_total_5_unreachable_either_way"] = positive_base_named_example(5, 2)
+    examples["publisher_only_increment_2_total_42_noncanonical_inverse_candidate"] = (
+        positive_base_named_example(42, 2, publisher_cap=1, platform_cap=0)
+    )
     return examples
 
 
@@ -531,6 +864,12 @@ def build_report():
     comparison = compare_javascript_shaped_with_exact(SYSTEMATIC_INCREMENTS)
     cap_summary = summarize_cap_scenarios_exact(CAP_ANALYSIS_INCREMENTS)
     cap_comparison = compare_cap_scenarios_with_exact(CAP_ANALYSIS_INCREMENTS)
+    positive_base_reachability = summarize_reachability_models_cap_scenarios_exact(
+        CAP_ANALYSIS_INCREMENTS
+    )
+    positive_base_comparison = compare_reachability_models_javascript_shaped_with_exact(
+        CAP_ANALYSIS_INCREMENTS
+    )
     selected = [
         "2", "3", "4", "5", "10", "20", "39", "40",
         "50", "100", "101", "200", "500", "1000", "5000", "10000",
@@ -558,6 +897,15 @@ def build_report():
         },
         "selected_cap_scenarios": selected_cap_scenario_rows(cap_summary),
         "cap_branch_javascript_shaped_vs_exact": cap_comparison,
+        "positive_base_reachability_exact": {
+            key: value
+            for key, value in positive_base_reachability.items()
+            if key != "per_scenario"
+        },
+        "selected_positive_base_reachability": selected_cap_scenario_rows(
+            positive_base_reachability
+        ),
+        "positive_base_reachability_javascript_shaped_vs_exact": positive_base_comparison,
         "named_examples": named_examples(),
     }
 

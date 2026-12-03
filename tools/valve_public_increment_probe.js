@@ -61,6 +61,94 @@ function forward(base, increment, publisherFee, platformFee) {
   return context.GetPurchasePrice(base, publisherFee, platformFee, wallet(increment));
 }
 
+function canonicalBaseValues(increment, maxTotal) {
+  const values = [marketMinimum];
+  for (let base = increment; base <= maxTotal; base += increment) values.push(base);
+  return values;
+}
+
+function arbitraryPositiveBaseValues(maxTotal) {
+  return Array.from({ length: maxTotal - marketMinimum + 1 }, (_, index) => index + marketMinimum);
+}
+
+function forwardReachability(baseValues, increment, publisherFee, platformFee) {
+  const byTotal = new Map();
+  for (const base of baseValues) {
+    const total = forward(base, increment, publisherFee, platformFee);
+    if (total >= totalLo && total <= totalHi && !byTotal.has(total)) byTotal.set(total, base);
+  }
+  return byTotal;
+}
+
+function reachabilityClassification(total, canonical, arbitrary) {
+  const inCanonical = canonical.has(total);
+  const inArbitrary = arbitrary.has(total);
+  if (inCanonical && inArbitrary) return 'canonical_and_arbitrary';
+  if (inCanonical) return 'canonical_only';
+  if (inArbitrary) return 'arbitrary_only';
+  return 'unreachable_either_way';
+}
+
+function emptyReachabilityCounts() {
+  return {
+    cases: 0,
+    canonical_reachable: 0,
+    arbitrary_reachable: 0,
+    canonical_and_arbitrary_reachable: 0,
+    canonical_only_reachable: 0,
+    arbitrary_only_reachable: 0,
+    unreachable_either_way: 0,
+    first_arbitrary_only: null,
+    first_canonical_only: null,
+    first_unreachable_either_way: null,
+  };
+}
+
+function compareReachabilityModels(canonical, arbitrary) {
+  const counts = emptyReachabilityCounts();
+  for (let total = totalLo; total <= totalHi; total++) {
+    counts.cases += 1;
+    const classification = reachabilityClassification(total, canonical, arbitrary);
+    if (canonical.has(total)) counts.canonical_reachable += 1;
+    if (arbitrary.has(total)) counts.arbitrary_reachable += 1;
+    if (classification === 'canonical_and_arbitrary') counts.canonical_and_arbitrary_reachable += 1;
+    if (classification === 'canonical_only') {
+      counts.canonical_only_reachable += 1;
+      if (!counts.first_canonical_only) {
+        counts.first_canonical_only = { total, canonical_base: canonical.get(total) };
+      }
+    }
+    if (classification === 'arbitrary_only') {
+      counts.arbitrary_only_reachable += 1;
+      if (!counts.first_arbitrary_only) {
+        counts.first_arbitrary_only = { total, arbitrary_base: arbitrary.get(total) };
+      }
+    }
+    if (classification === 'unreachable_either_way') {
+      counts.unreachable_either_way += 1;
+      if (!counts.first_unreachable_either_way) counts.first_unreachable_either_way = { total };
+    }
+  }
+  return counts;
+}
+
+function addReachabilityCounts(target, part, increment, scenarioName) {
+  for (const key of [
+    'cases',
+    'canonical_reachable',
+    'arbitrary_reachable',
+    'canonical_and_arbitrary_reachable',
+    'canonical_only_reachable',
+    'arbitrary_only_reachable',
+    'unreachable_either_way',
+  ]) {
+    target[key] += part[key];
+  }
+  for (const key of ['first_arbitrary_only', 'first_canonical_only', 'first_unreachable_either_way']) {
+    if (!target[key] && part[key]) target[key] = { ...part[key], increment, scenario: scenarioName };
+  }
+}
+
 function branchName(publisherCapped, platformCapped) {
   if (publisherCapped && platformCapped) return 'both_capped';
   if (publisherCapped) return 'publisher_only';
@@ -178,6 +266,7 @@ function addCase(target, probe, increment) {
 
 const aggregate = emptyCounts();
 aggregate.instrumented_candidate_mismatches = 0;
+const positiveBaseReachabilityAggregate = emptyReachabilityCounts();
 const branchAggregate = emptyBranchCounts();
 const stepDistribution = {};
 const examples = {};
@@ -200,11 +289,62 @@ const namedKeys = new Set([
   '11:419:0:1',
 ]);
 
+function positiveBaseExample(total, increment, publisherCap, platformCap) {
+  const { publisherFee, platformFee } = fees(publisherCap, platformCap);
+  const canonical = forwardReachability(
+    canonicalBaseValues(increment, totalHi),
+    increment,
+    publisherFee,
+    platformFee,
+  );
+  const arbitrary = forwardReachability(
+    arbitraryPositiveBaseValues(totalHi),
+    increment,
+    publisherFee,
+    platformFee,
+  );
+  const probe = { total, ...instrumentedInverse(total, increment, publisherCap, platformCap) };
+  return {
+    total,
+    increment,
+    publisher_cap: publisherCap,
+    platform_cap: platformCap,
+    classification: reachabilityClassification(total, canonical, arbitrary),
+    canonical_reachable: canonical.has(total),
+    arbitrary_reachable: arbitrary.has(total),
+    arbitrary_base: arbitrary.has(total) ? arbitrary.get(total) : null,
+    inverse_candidate: probe.candidate,
+    inverse_forward: probe.forward,
+    inverse_exact: probe.forward === total,
+    inverse_candidate_is_canonical: probe.candidate === marketMinimum || probe.candidate % increment === 0,
+    inverse_termination: probe.termination,
+  };
+}
+
 for (const increment of increments) {
   for (const scenario of capScenarios(increment)) {
     const scenarioCounts = emptyCounts();
     const scenarioBranches = emptyBranchCounts();
     const { publisherFee, platformFee } = fees(scenario.publisherCap, scenario.platformCap);
+    const canonicalReachability = forwardReachability(
+      canonicalBaseValues(increment, totalHi),
+      increment,
+      publisherFee,
+      platformFee,
+    );
+    const arbitraryReachability = forwardReachability(
+      arbitraryPositiveBaseValues(totalHi),
+      increment,
+      publisherFee,
+      platformFee,
+    );
+    const reachability = compareReachabilityModels(canonicalReachability, arbitraryReachability);
+    addReachabilityCounts(
+      positiveBaseReachabilityAggregate,
+      reachability,
+      increment,
+      scenario.name,
+    );
     for (let total = totalLo; total <= totalHi; total++) {
       const actual = context.GetListingPriceFromTotal(
         total,
@@ -247,6 +387,7 @@ for (const increment of increments) {
     scenarioAggregates[`${increment}:${scenario.name}`] = {
       ...scenarioCounts,
       initial_branches: scenarioBranches,
+      positive_base_reachability: reachability,
     };
   }
 }
@@ -270,9 +411,16 @@ const result = {
     publisher_fee_rate: 0.10,
     platform_fee_rate: 0.05,
     cap_scenarios: capScenarios(2).map((scenario) => scenario.name),
+    positive_base_inputs: [marketMinimum, totalHi],
     caps: 'synthetic positive fixtures plus uncapped control; no real provider values',
   },
   aggregate,
+  positive_base_reachability: positiveBaseReachabilityAggregate,
+  positive_base_named_examples: [
+    positiveBaseExample(22, 2, 0, 0),
+    positiveBaseExample(5, 2, 0, 0),
+    positiveBaseExample(42, 2, 1, 0),
+  ],
   initial_branches: branchAggregate,
   step_distribution: stepDistribution,
   termination_examples: examples,

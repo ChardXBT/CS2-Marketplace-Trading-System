@@ -179,7 +179,11 @@ class ValveIncrementInversionTests(unittest.TestCase):
     def test_cap_branch_can_forward_verify_at_noncanonical_base(self):
         tool = self.tool
         reachable = tool.forward_reachability_exact(2, publisher_cap=1, platform_cap=0)
+        arbitrary_reachable = tool.forward_reachability_arbitrary_exact(
+            2, publisher_cap=1, platform_cap=0
+        )
         self.assertNotIn(42, reachable)
+        self.assertEqual(arbitrary_reachable[42], 39)
         result = tool.inverse_exact(42, 2, publisher_cap=1, platform_cap=0)
         self.assertEqual(result.initial_branch, "publisher_only")
         self.assertEqual(result.candidate, 39)
@@ -187,6 +191,66 @@ class ValveIncrementInversionTests(unittest.TestCase):
         self.assertEqual(result.sequence, ((39, 42),))
         self.assertEqual(result.forward_total, 42)
         self.assertTrue(result.exact)
+
+    def test_arbitrary_positive_base_domain_is_distinct_from_canonical_valid_prices(self):
+        tool = self.tool
+        self.assertEqual(list(tool.arbitrary_positive_base_values(12)), list(range(1, 13)))
+        self.assertEqual(list(tool.canonical_base_values(10, 40)), [1, 10, 20, 30, 40])
+
+    def test_uncapped_total_22_is_reachable_only_through_noncanonical_input(self):
+        tool = self.tool
+        canonical = tool.forward_reachability_exact(2)
+        arbitrary = tool.forward_reachability_arbitrary_exact(2)
+        self.assertNotIn(22, canonical)
+        self.assertEqual(arbitrary[22], 19)
+        self.assertEqual(tool.purchase_price_exact(19, 2), 22)
+        result = tool.inverse_exact(22, 2)
+        self.assertEqual(result.candidate, 18)
+        self.assertEqual(result.forward_total, 20)
+        self.assertFalse(result.exact)
+
+    def test_uncapped_total_5_is_unreachable_through_either_input_model(self):
+        tool = self.tool
+        canonical = tool.forward_reachability_exact(2)
+        arbitrary = tool.forward_reachability_arbitrary_exact(2)
+        self.assertNotIn(5, canonical)
+        self.assertNotIn(5, arbitrary)
+        self.assertFalse(tool.inverse_exact(5, 2).exact)
+
+    def test_increment_40_reachability_models_have_exact_bounded_counts(self):
+        comparison = self.tool.compare_reachability_models_exact(40)
+        self.assertEqual(comparison["cases"], 9998)
+        self.assertEqual(comparison["canonical_reachable"], 218)
+        self.assertEqual(comparison["arbitrary_reachable"], 251)
+        self.assertEqual(comparison["canonical_and_arbitrary_reachable"], 218)
+        self.assertEqual(comparison["canonical_only_reachable"], 0)
+        self.assertEqual(comparison["arbitrary_only_reachable"], 33)
+        self.assertEqual(comparison["unreachable_either_way"], 9747)
+        self.assertEqual(
+            comparison["first_arbitrary_only"],
+            {"total": 42, "arbitrary_base": 2, "arbitrary_base_forward_total": 42},
+        )
+        self.assertEqual(comparison["first_unreachable_either_way"], {"total": 4})
+
+    def test_increment_40_cap_scenario_reachability_model_counts(self):
+        summary = self.tool.summarize_reachability_models_cap_scenarios_exact((40,))
+        self.assertEqual(summary["cases"], 89982)
+        self.assertEqual(summary["scenarios_per_increment"], 9)
+        self.assertEqual(summary["canonical_reachable"], 2143)
+        self.assertEqual(summary["arbitrary_reachable"], 2256)
+        self.assertEqual(summary["canonical_and_arbitrary_reachable"], 2143)
+        self.assertEqual(summary["canonical_only_reachable"], 0)
+        self.assertEqual(summary["arbitrary_only_reachable"], 113)
+        self.assertEqual(summary["unreachable_either_way"], 87726)
+
+    def test_increment_40_javascript_and_exact_arbitrary_reachability_match(self):
+        comparison = self.tool.compare_reachability_models_javascript_shaped_with_exact((40,))
+        self.assertEqual(comparison["cases"], 89982)
+        self.assertEqual(comparison["same_base_forward_differences"], 0)
+        self.assertEqual(comparison["canonical_reachability_differences"], 0)
+        self.assertEqual(comparison["arbitrary_reachability_differences"], 0)
+        self.assertEqual(comparison["classification_differences"], 0)
+        self.assertIsNone(comparison["first_classification_difference"])
 
     def test_mixed_increment_plus_one_caps_have_named_reachable_miss(self):
         tool = self.tool
