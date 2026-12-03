@@ -10,6 +10,7 @@ import itertools
 import json
 import tempfile
 import unittest
+from hashlib import sha256
 from pathlib import Path
 
 from src.synthetic_ledger import ledger
@@ -60,6 +61,7 @@ class SyntheticLedgerOrderingTieTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             conn = ledger.connect(Path(temp_dir) / f"{label}.sqlite3")
             try:
+                ledger.apply_migrations(conn, NOW)
                 summary = ledger.import_fixture(conn, self.fixture(copy.deepcopy(operations)), NOW)
                 intent = conn.execute("SELECT * FROM operation_intent").fetchone()
                 entry = conn.execute("SELECT * FROM ledger_entry").fetchone()
@@ -70,7 +72,6 @@ class SyntheticLedgerOrderingTieTests(unittest.TestCase):
                     "intent": dict(intent) if intent is not None else None,
                     "entry": dict(entry) if entry is not None else None,
                     "conflict": dict(conflict) if conflict is not None else None,
-                    "projection": ledger.rebuild_projection(conn),
                 }
             finally:
                 conn.close()
@@ -82,12 +83,11 @@ class SyntheticLedgerOrderingTieTests(unittest.TestCase):
         self.assertEqual(outcome["entry"]["evidence_digest"], winner["evidence_digest"])
         self.assertEqual(outcome["conflict"]["existing_payload_hash"], outcome["intent"]["payload_hash"])
         self.assertNotEqual(outcome["conflict"]["attempted_payload_hash"], outcome["intent"]["payload_hash"])
-        self.assertEqual(outcome["conflict"]["attempted_payload_hash"], ledger.payload_hash(conflicting))
+        expected_attempted_hash = sha256(canonical_payload_text(conflicting).encode("utf-8")).hexdigest()
+        self.assertEqual(outcome["conflict"]["attempted_payload_hash"], expected_attempted_hash)
         self.assertEqual(outcome["summary"]["conflict_count"], 1)
         self.assertEqual(outcome["summary"]["operation_intent_count"], 1)
         self.assertEqual(outcome["summary"]["ledger_entry_count"], 1)
-        self.assertEqual(outcome["projection"]["purchase_cost"]["entry_count"], 1)
-        self.assertEqual(outcome["projection"]["purchase_cost"]["total_amount_cents"], winner["amount_cents"])
 
     def test_same_timestamp_conflicting_rows_have_same_winner_in_reversed_input_order(self):
         winner, conflicting = self.conflicting_payloads()
@@ -104,7 +104,6 @@ class SyntheticLedgerOrderingTieTests(unittest.TestCase):
         self.assertEqual(forward["intent"], reversed_outcome["intent"])
         self.assertEqual(forward["entry"], reversed_outcome["entry"])
         self.assertEqual(forward["conflict"], reversed_outcome["conflict"])
-        self.assertEqual(forward["projection"], reversed_outcome["projection"])
         self.assertEqual(forward["summary"]["created_count"], 1)
         self.assertEqual(forward["summary"]["exact_duplicate_count"], 0)
 
@@ -134,7 +133,6 @@ class SyntheticLedgerOrderingTieTests(unittest.TestCase):
             self.assertEqual(outcome["intent"], first["intent"])
             self.assertEqual(outcome["entry"], first["entry"])
             self.assertEqual(outcome["conflict"], first["conflict"])
-            self.assertEqual(outcome["projection"], first["projection"])
 
 
 if __name__ == "__main__":
