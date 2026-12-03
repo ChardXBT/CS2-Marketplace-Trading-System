@@ -358,6 +358,9 @@ class BidSyncReceiptContractTests(unittest.TestCase):
             self.assertIn(required, doc)
 
 
+EXPECTED_MAX_RECEIPT_BYTES = 64 * 1024
+
+
 class BidSyncReceiptContractCliTests(unittest.TestCase):
     def run_cli(self, *paths):
         return subprocess.run(
@@ -367,6 +370,117 @@ class BidSyncReceiptContractCliTests(unittest.TestCase):
             text=True,
             timeout=10,
         )
+
+    def padded_text(self, text, byte_size):
+        padding = byte_size - len(text.encode("utf-8"))
+        self.assertGreaterEqual(padding, 0)
+        return text + " " * padding
+
+    def unicode_padded_partial_receipt_text(self, byte_size):
+        receipt = load_fixture("partial_page.json")
+        receipt["scan"]["incomplete_reason"] = "partial_page_é"
+        text = json.dumps(receipt, ensure_ascii=False, indent=2) + "\n"
+        return self.padded_text(text, byte_size)
+
+    def write_text_file(self, directory, name, text):
+        path = Path(directory) / name
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def test_public_input_size_cap_is_documented_and_exported(self):
+        from src.bid_sync_receipts.contract import MAX_RECEIPT_BYTES
+
+        self.assertEqual(MAX_RECEIPT_BYTES, EXPECTED_MAX_RECEIPT_BYTES)
+        doc = Path("docs/BID_SYNC_RECEIPTS.md").read_text(encoding="utf-8")
+        self.assertIn("65,536 bytes", doc)
+        self.assertIn("receipt_too_large", doc)
+
+    def test_zero_byte_receipt_fails_closed_without_traceback(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            empty = self.write_text_file(temp_dir, "empty.json", "")
+            completed = self.run_cli(empty)
+            self.assertEqual(completed.returncode, 1, completed.stderr)
+            self.assertEqual(completed.stderr, "")
+            summary = json.loads(completed.stdout)
+            self.assertEqual(summary["unreadable_count"], 1)
+            self.assertEqual(summary["error_count"], 1)
+            self.assertEqual(summary["errors"][0]["code"], "unreadable_receipt")
+
+    def test_exact_size_cap_valid_receipt_is_accepted(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            text = self.unicode_padded_partial_receipt_text(EXPECTED_MAX_RECEIPT_BYTES)
+            self.assertEqual(len(text.encode("utf-8")), EXPECTED_MAX_RECEIPT_BYTES)
+            exact_cap = self.write_text_file(temp_dir, "exact-cap.json", text)
+            completed = self.run_cli(exact_cap)
+            self.assertEqual(completed.returncode, 0, completed.stderr)
+            self.assertEqual(completed.stderr, "")
+            summary = json.loads(completed.stdout)
+            self.assertEqual(summary["valid_count"], 1)
+            self.assertEqual(summary["error_count"], 0)
+
+    def test_cap_plus_one_byte_fails_closed_before_parsing(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            text = (FIXTURE_DIR / "complete_scan.json").read_text(encoding="utf-8")
+            text = self.padded_text(text, EXPECTED_MAX_RECEIPT_BYTES + 1)
+            oversize = self.write_text_file(temp_dir, "oversize.json", text)
+            completed = self.run_cli(oversize)
+            self.assertEqual(completed.returncode, 1, completed.stderr)
+            self.assertEqual(completed.stderr, "")
+            summary = json.loads(completed.stdout)
+            self.assertEqual(summary["valid_count"], 0)
+            self.assertEqual(summary["invalid_count"], 0)
+            self.assertEqual(summary["error_count"], 1)
+            self.assertEqual(summary["errors"][0]["code"], "receipt_too_large")
+            self.assertEqual(summary["errors"][0]["index"], 0)
+
+    def test_multibyte_utf8_at_cap_boundary_is_counted_as_bytes(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            text = self.unicode_padded_partial_receipt_text(EXPECTED_MAX_RECEIPT_BYTES + 1)
+            self.assertEqual(len(text.encode("utf-8")), EXPECTED_MAX_RECEIPT_BYTES + 1)
+            self.assertEqual(len(text), EXPECTED_MAX_RECEIPT_BYTES)
+            oversize = self.write_text_file(temp_dir, "unicode-boundary.json", text)
+            completed = self.run_cli(oversize)
+            self.assertEqual(completed.returncode, 1, completed.stderr)
+            self.assertEqual(completed.stderr, "")
+            summary = json.loads(completed.stdout)
+            self.assertEqual(summary["error_count"], 1)
+            self.assertEqual(summary["errors"][0]["code"], "receipt_too_large")
+
+    def test_malformed_oversize_receipt_reports_size_error_instead_of_parse_error(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            malformed_oversize = self.write_text_file(
+                temp_dir,
+                "malformed-oversize.json",
+                "{" + " " * EXPECTED_MAX_RECEIPT_BYTES,
+            )
+            completed = self.run_cli(malformed_oversize)
+            self.assertEqual(completed.returncode, 1, completed.stderr)
+            self.assertEqual(completed.stderr, "")
+            summary = json.loads(completed.stdout)
+            self.assertEqual(summary["unreadable_count"], 0)
+            self.assertEqual(summary["error_count"], 1)
+            self.assertEqual(summary["errors"][0]["code"], "receipt_too_large")
+
+    def test_oversize_input_is_not_partially_ingested_and_preserves_indexes(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            first = FIXTURE_DIR / "complete_scan.json"
+            conflict = copy.deepcopy(complete_receipt())
+            conflict["scan"]["rows_observed"] += 1
+            conflict_text = json.dumps(conflict, indent=2) + "\n"
+            conflict_text = self.padded_text(conflict_text, EXPECTED_MAX_RECEIPT_BYTES + 1)
+            oversize_conflict = self.write_text_file(temp_dir, "oversize-conflict.json", conflict_text)
+            third = FIXTURE_DIR / "no_eligible_updates.json"
+
+            completed = self.run_cli(first, oversize_conflict, third)
+            self.assertEqual(completed.returncode, 1, completed.stderr)
+            self.assertEqual(completed.stderr, "")
+            summary = json.loads(completed.stdout)
+            self.assertEqual(summary["valid_count"], 2)
+            self.assertEqual(summary["conflicting_duplicate_count"], 0)
+            self.assertEqual(summary["exact_duplicate_count"], 0)
+            self.assertEqual(summary["error_count"], 1)
+            self.assertEqual(summary["errors"][0]["code"], "receipt_too_large")
+            self.assertEqual(summary["errors"][0]["index"], 1)
 
     def test_malformed_and_deeply_nested_json_fail_closed_without_traceback(self):
         with tempfile.TemporaryDirectory() as temp_dir:
