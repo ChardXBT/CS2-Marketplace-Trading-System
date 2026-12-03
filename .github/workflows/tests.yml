@@ -74,7 +74,19 @@ jobs:
           printf '[WORKFLOW] unit tests for %s\n' "$GITHUB_SHA" > "$RUNTIME_PRIVATE_LOG"
           # Detailed output (test names, simulated bot messages) stays out of the
           # public job log and is delivered to the private run-log webhook.
+          test_status=0
           if PYTHONUNBUFFERED=1 PYTHONIOENCODING=utf-8 python -X utf8 -m unittest discover -s tests -p "test_*.py" >> "$RUNTIME_PRIVATE_LOG" 2>&1; then
+            test_status=0
+          else
+            test_status=$?
+          fi
+          # Public evidence is numeric only. Missing or malformed summaries fail
+          # closed rather than guessing counts from private test output.
+          if ! python .github/scripts/extract_unittest_counts.py "$RUNTIME_PRIVATE_LOG"; then
+            echo "::error title=Unit test counts unavailable::Detailed output was kept out of Actions logs and sent to the private run-log webhook."
+            exit 1
+          fi
+          if [ "$test_status" -eq 0 ]; then
             echo "Unit tests passed."
           else
             echo "::error title=Unit tests failed::Detailed output was kept out of Actions logs and sent to the private run-log webhook."
