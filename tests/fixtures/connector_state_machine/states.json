@@ -1,0 +1,23 @@
+{
+  "schema_version": "connector-state-machine-fixtures/1",
+  "valid_states": [
+    "PENDING",
+    "LISTED",
+    "ITEM_SENT",
+    "ESCROW",
+    "SOLD",
+    "FAILED",
+    "CANCELLED",
+    "DISPUTED"
+  ],
+  "terminal_states": ["SOLD", "FAILED", "CANCELLED"],
+  "protected_states": ["ITEM_SENT", "ESCROW", "DISPUTED"],
+  "sources": [
+    "AccountAction",
+    "MarketplaceObservation",
+    "Reconciliation",
+    "Manual",
+    "History"
+  ],
+  "unknown_state": "NOT_A_REAL_STATE"
+}

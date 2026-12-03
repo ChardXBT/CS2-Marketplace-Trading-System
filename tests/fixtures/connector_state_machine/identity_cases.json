@@ -1,0 +1,28 @@
+{
+  "schema_version": "connector-state-machine-fixtures/1",
+  "base_identity": {
+    "key": "synthetic-attempt-001",
+    "marketplace": "synthetic-marketplace",
+    "account_id": "synthetic-account-001",
+    "item_id": "synthetic-item-001",
+    "external_listing_id": "synthetic-external-listing-001",
+    "trade_offer_id": "synthetic-trade-offer-001",
+    "payload_hash": "synthetic-payload-hash-001",
+    "price_cents": 1000
+  },
+  "conflicting_identity": {
+    "marketplace": "synthetic-marketplace",
+    "account_id": "synthetic-account-002",
+    "item_id": "synthetic-item-002",
+    "external_listing_id": "synthetic-external-listing-002",
+    "trade_offer_id": "synthetic-trade-offer-002",
+    "payload_hash": "synthetic-payload-hash-002",
+    "price_cents": 1001
+  },
+  "unicode_identity": {
+    "key": "synthetic-attempt-unicode-☃-é",
+    "marketplace": "synthetic-marketplace-üñí",
+    "account_id": "synthetic-account-☃",
+    "item_id": "synthetic-item-皮肤-001"
+  }
+}
