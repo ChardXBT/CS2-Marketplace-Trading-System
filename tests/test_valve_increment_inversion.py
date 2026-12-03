@@ -197,6 +197,12 @@ class ValveIncrementInversionTests(unittest.TestCase):
         self.assertEqual(list(tool.arbitrary_positive_base_values(12)), list(range(1, 13)))
         self.assertEqual(list(tool.canonical_base_values(10, 40)), [1, 10, 20, 30, 40])
 
+    def test_arbitrary_reachability_keeps_lowest_positive_base_for_duplicate_total(self):
+        tool = self.tool
+        self.assertEqual(tool.purchase_price_exact(3, 2), 6)
+        self.assertEqual(tool.purchase_price_exact(4, 2), 6)
+        self.assertEqual(tool.forward_reachability_arbitrary_exact(2)[6], 3)
+
     def test_uncapped_total_22_is_reachable_only_through_noncanonical_input(self):
         tool = self.tool
         canonical = tool.forward_reachability_exact(2)
@@ -304,6 +310,8 @@ class ValveIncrementInversionTests(unittest.TestCase):
         self.assertEqual(summary["forward_reachable"], 2143)
         self.assertEqual(summary["inverse_verify_exact"], 2210)
         self.assertEqual(summary["unreachable_but_inverse_exact"], 74)
+        self.assertEqual(summary["unreachable_but_inverse_exact_arbitrary_reachable"], 74)
+        self.assertEqual(summary["unreachable_but_inverse_exact_not_arbitrary_reachable"], 0)
         self.assertEqual(summary["reachable_but_inverse_failed"], 7)
         self.assertEqual(
             summary["initial_branches"],

@@ -575,6 +575,9 @@ def evaluate_increment_exact(
     increment, lo=TOTAL_LO, hi=TOTAL_HI, publisher_cap=0, platform_cap=0
 ):
     reachable = forward_reachability_exact(increment, lo, hi, publisher_cap, platform_cap)
+    arbitrary_reachable = forward_reachability_arbitrary_exact(
+        increment, lo, hi, publisher_cap, platform_cap
+    )
     cases = hi - lo + 1
     termination = {"exact": 0, "overshot_break": 0, "loop_exhaustion": 0}
     initial_branches = empty_branch_counts()
@@ -583,6 +586,8 @@ def evaluate_increment_exact(
     inverse_verify_failed = 0
     reachable_but_inverse_failed = 0
     unreachable_but_inverse_exact = 0
+    unreachable_but_inverse_exact_arbitrary_reachable = 0
+    unreachable_but_inverse_exact_not_arbitrary_reachable = 0
     noncanonical_exact_candidates = 0
     max_correction_steps = 0
     first_reachable_failure = None
@@ -600,6 +605,10 @@ def evaluate_increment_exact(
                 noncanonical_exact_candidates += 1
             if total not in reachable:
                 unreachable_but_inverse_exact += 1
+                if total in arbitrary_reachable:
+                    unreachable_but_inverse_exact_arbitrary_reachable += 1
+                else:
+                    unreachable_but_inverse_exact_not_arbitrary_reachable += 1
                 if first_unreachable_inverse_exact is None:
                     first_unreachable_inverse_exact = result_example(result)
         else:
@@ -626,6 +635,12 @@ def evaluate_increment_exact(
         "inverse_verify_failed": inverse_verify_failed,
         "reachable_but_inverse_failed": reachable_but_inverse_failed,
         "unreachable_but_inverse_exact": unreachable_but_inverse_exact,
+        "unreachable_but_inverse_exact_arbitrary_reachable": (
+            unreachable_but_inverse_exact_arbitrary_reachable
+        ),
+        "unreachable_but_inverse_exact_not_arbitrary_reachable": (
+            unreachable_but_inverse_exact_not_arbitrary_reachable
+        ),
         "noncanonical_exact_candidates": noncanonical_exact_candidates,
         "termination": termination,
         "initial_branches": initial_branches,
@@ -645,6 +660,8 @@ def empty_exact_summary():
         "inverse_verify_failed": 0,
         "reachable_but_inverse_failed": 0,
         "unreachable_but_inverse_exact": 0,
+        "unreachable_but_inverse_exact_arbitrary_reachable": 0,
+        "unreachable_but_inverse_exact_not_arbitrary_reachable": 0,
         "noncanonical_exact_candidates": 0,
         "termination": {"exact": 0, "overshot_break": 0, "loop_exhaustion": 0},
         "initial_branches": empty_branch_counts(),
@@ -662,6 +679,8 @@ def add_exact_result(summary, result):
         "inverse_verify_failed",
         "reachable_but_inverse_failed",
         "unreachable_but_inverse_exact",
+        "unreachable_but_inverse_exact_arbitrary_reachable",
+        "unreachable_but_inverse_exact_not_arbitrary_reachable",
         "noncanonical_exact_candidates",
     ):
         summary[key] += result[key]

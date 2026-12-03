@@ -29,11 +29,13 @@ if increment > 1: round price to the nearest increment, with exact halves upward
 otherwise: return price
 ```
 
-With market minimum `1`, the canonical positive valid prices are therefore `1` and positive multiples of the increment. Forward reachability was independently enumerated over those canonical bases. A buyer total is **canonically reachable** when at least one canonical base produces it exactly. An inversion result is **forward-verified exact** when rerunning the forward calculation on the returned candidate produces the requested total, even if that candidate is not a canonical valid market price.
+With market minimum `1`, the canonical positive valid prices are therefore `1` and positive multiples of the increment. Forward reachability was independently enumerated over those canonical bases. A buyer total is **canonically reachable** when at least one canonical base produces it exactly.
 
-That distinction matters only in capped branches: the public branch recalculation can assign an unnormalized integer base, after which the three-step increment loop preserves that noncanonical alignment. `GetPurchasePrice` normalizes the base component but calculates fees from the original `base_amt` argument, so a noncanonical candidate can forward-verify to a total that no canonical valid base produces.
+The separate arbitrary-positive-input model enumerates every positive integer `base_amt` from `1` through `10,000`, including integers that are not valid normalized market prices for the increment. A buyer total is **arbitrary-positive reachable** when at least one input in that bounded positive integer domain produces it exactly. Enumeration is ascending, so the recorded representative base is the lowest positive input producing a total when several inputs collide. This model answers a reachability question only; it does not make noncanonical inputs valid market prices or propose runtime use of them.
 
-The exact-rational model uses integer arithmetic for fee floors, nearest-increment normalization, initial division, and cap-branch redivision. The JavaScript-shaped comparison uses IEEE-754 doubles for the public initial division, fee multiplication, and cap-branch redivision shape. The direct public-code probe VM-evaluates the fetched `economy_common.js`; its instrumented loop is checked against the actual public `GetListingPriceFromTotal` candidate for every enumerated case.
+An inversion result is **forward-verified exact** when rerunning the forward calculation on the returned candidate produces the requested total, even if that candidate is not a canonical valid market price. That distinction matters only in capped branches: the public branch recalculation can assign an unnormalized integer base, after which the three-step increment loop preserves that noncanonical alignment. `GetPurchasePrice` normalizes the base component but calculates fees from the original `base_amt` argument, so a noncanonical candidate can forward-verify to a total that no canonical valid base produces.
+
+The exact-rational model uses integer arithmetic for fee floors, nearest-increment normalization, initial division, cap-branch redivision, and forward reachability. The JavaScript-shaped comparison uses IEEE-754 doubles for the public initial division, fee multiplication, cap-branch redivision, and forward-reachability shape. The direct public-code probe VM-evaluates the fetched `economy_common.js`; its instrumented loop is checked against the actual public `GetListingPriceFromTotal` candidate for every enumerated inversion case, while its forward reachability uses the actual public `GetPurchasePrice` directly.
 
 ## Synthetic cap states
 
@@ -115,6 +117,31 @@ Initial cap-branch distribution in the exact-rational model:
 
 Increment `40` illustrates why all four branch states need fixtures. Across its nine scenarios (89,982 cases), canonical reachable totals summed to `2,143`; inverse forward-verified exact results summed to `2,210`; `74` inverse-exact results were canonically unreachable; and `7` canonically reachable totals were missed. Initial branch counts were `10,003` uncapped, `21,348` publisher-only, `20,658` platform-only, and `37,973` both-capped.
 
+## Canonical versus arbitrary-positive-input reachability
+
+The two forward-input models were enumerated separately for the same 105 increments, 9 synthetic cap states per increment, and 9,998 buyer totals per state. Counts below are scenario/total case counts, not distinct buyer totals: the same integer total can appear under many increments and cap states. The arbitrary-positive input side evaluated 9,450,000 positive integer `base_amt` inputs in the exact-rational model and the same number again in the JavaScript-shaped/direct public forward path. Exact rational arithmetic and the direct public JavaScript forward path produced identical reachability classifications in this bounded domain.
+
+| Reachability classification across 9,448,110 cases | Count |
+| --- | ---: |
+| Canonically reachable | 361,029 |
+| Arbitrary-positive reachable | 377,906 |
+| Reachable through both models | 361,029 |
+| Canonical-only reachable | 0 |
+| Arbitrary-positive-only reachable | 16,877 |
+| Unreachable through either model | 9,070,204 |
+
+Canonical-only reachability is expected to be zero because every canonical valid price is also a positive integer input. The nonzero arbitrary-positive-only count is the important separation: those totals are not attainable from a valid normalized market price in the synthetic model, but they are attainable when the raw `base_amt` argument is allowed to be any positive integer. Totals in the unreachable-either-way class remain unattainable even after that relaxation.
+
+Selected uncapped rows:
+
+| Increment | Canonically reachable | Arbitrary-positive reachable | Arbitrary-positive-only | Unreachable either way | First arbitrary-positive-only example |
+| ---: | ---: | ---: | ---: | ---: | --- |
+| 2 | 4,349 | 5,001 | 652 | 4,997 | total `22` from raw base `19` |
+| 40 | 218 | 251 | 33 | 9,747 | total `42` from raw base `2` |
+| 1000 | 9 | 11 | 2 | 9,987 | total `1,002` from raw base `2` |
+
+Increment `40` across all nine cap states had `2,143` canonical reachable cases, `2,256` arbitrary-positive reachable cases, `113` arbitrary-positive-only cases, zero canonical-only cases, and `87,726` cases unreachable either way.
+
 ## Direct public JavaScript probe
 
 The direct VM-evaluated public-code probe covered the same 9,448,110 cases. The instrumented candidate differed from the actual public `GetListingPriceFromTotal` result in `0` cases.
@@ -130,6 +157,8 @@ The direct VM-evaluated public-code probe covered the same 9,448,110 cases. The 
 | Maximum upward correction steps | 2 |
 | Forward-verified exact candidates with noncanonical alignment | 142,004 |
 
+The same direct public forward path independently reproduced the exact-rational positive-base reachability table exactly: `361,029` canonically reachable cases, `377,906` arbitrary-positive reachable cases, `361,029` reachable through both models, `0` canonical-only, `16,877` arbitrary-positive-only, and `9,070,204` unreachable either way. Its first arbitrary-positive-only example was uncapped increment `2`, total `22`, raw base `19`; its first unreachable-either-way example was uncapped increment `2`, total `5`.
+
 Initial branch distribution in the direct public JavaScript path was `1,054,860` uncapped, `2,324,279` publisher-only, `2,226,254` platform-only, and `3,842,717` both-capped. Upward correction-step counts were `5,096,284` zero-step, `4,324,697` one-step, and `27,129` two-step cases.
 
 ## Named termination examples
@@ -138,12 +167,14 @@ Initial branch distribution in the direct public JavaScript path was `1,054,860`
 
 | Increment | Cap state (publisher/platform) | Buyer total | Public-shape path | Returned candidate | Forward verification | Classification |
 | ---: | --- | ---: | --- | ---: | ---: | --- |
+| 2 | 0/0 | 22 | initial guess `19`; normalized base `20` calculates `23`; overshoot branch returns `18`; noncanonical positive input `19` forward-verifies to `22` | 18 | 20 | arbitrary-positive reachable only; inversion misses it |
+| 2 | 0/0 | 5 | initial guess `4`; normalized base `4` calculates `6`; overshoot branch returns `2` | 2 | 4 | unreachable through canonical and arbitrary-positive inputs |
 | 2 | 0/0 | 82 | initial guess `71`; normalized base `72` calculates `84`; overshoot branch returns `70` | 70 | 82 | exact only after forward verification |
 | 40 | 0/0 | 120 | initial guess `104`; normalized base `120` calculates `200`; overshoot branch returns `80` | 80 | 160 | canonically reachable total missed |
 | 10 | 1/0 | 51 | publisher-only branch recalculates to `47`; forward total `61`; overshoot branch returns `37` | 37 | 42 | canonically reachable total missed |
 | 10 | 0/1 | 31 | platform-only branch recalculates to `27`; forward total `41`; overshoot branch returns `17` | 17 | 22 | canonically reachable total missed |
 | 10 | 1/1 | 32 | both-capped branch assigns base `30`; forward total `32` | 30 | 32 | exact termination |
-| 2 | 1/0 | 42 | publisher-only branch assigns noncanonical base `39`; forward total `42` | 39 | 42 | exact, but canonically unreachable |
+| 2 | 1/0 | 42 | publisher-only branch assigns noncanonical base `39`; forward total `42` | 39 | 42 | exact inversion candidate outside canonical alignment; arbitrary-positive reachable only |
 | 2 | 3/2 | 34 | mixed-cap path calculates `33` at `29`, corrects upward, then calculates `36` at `31`; overshoot returns `29` | 29 | 33 | canonically reachable total missed |
 | 39 | 39/39 | 79 | both-capped path starts at floor candidate `1` calculating `3`, corrects to `40` calculating `117`, then returns floor | 1 | 3 | canonically reachable total missed |
 | 40 | 40/40 | 42 | both-capped recalculation starts at `-38` calculating `3`, corrects to `2` calculating `42` | 2 | 42 | exact after negative intermediate base |
@@ -187,22 +218,35 @@ Across the synthetic cap-state matrix, exactness outcomes did diverge:
 | Exact-versus-unreachable outcome differences | 184 |
 | Same-base forward calculation differences | 0 |
 
-Named example: increment `11`, total `419`, synthetic publisher cap `0`, synthetic platform cap `1`. Exact rational redivision produces candidate `380`, whose forward total is exactly `419`. JavaScript-shaped division produces candidate `379`, whose forward total is `408`; one upward correction reaches `390` with forward total `430`, then the overshoot branch returns `379`. This is a real exactness-outcome discrepancy in the bounded synthetic domain, not just a formatting difference.
+The separate positive-base forward-reachability comparison did not find a floating/exact divergence in this bounded domain:
+
+| Forward reachability comparison | Count |
+| --- | ---: |
+| Buyer-total classification cases | 9,448,110 |
+| Arbitrary positive base input evaluations per arithmetic model | 9,450,000 |
+| Same-base forward calculation differences | 0 |
+| Canonical reachability differences | 0 |
+| Arbitrary-positive reachability differences | 0 |
+| Reachability classification differences | 0 |
+
+Named example: increment `11`, total `419`, synthetic publisher cap `0`, synthetic platform cap `1`. Exact rational redivision produces candidate `380`, whose forward total is exactly `419`. JavaScript-shaped division produces candidate `379`, whose forward total is `408`; one upward correction reaches `390` with forward total `430`, then the overshoot branch returns `379`. This is a real exactness-outcome discrepancy in the bounded synthetic domain, not just a formatting difference. It affects inverse redivision outcomes; it did not change any same-base forward calculation or forward-reachability classification in the enumerated domain.
 
 ## Fixture requirements
 
 Any offline inverse implementation or fixture consumer should encode these requirements explicitly:
 
 1. Separate loop termination (`exact`, `overshot_break`, `loop_exhaustion`) from final forward-verification exactness.
-2. Separate canonical valid-base reachability from forward verification of a possibly noncanonical returned candidate.
-3. Include increment-boundary cases `39` and `40`; the first uncapped reachable-total miss appears at synthetic increment `40` in this schedule.
-4. Include named uncapped reachable-miss cases `(increment, total) = (40,120)`, `(100,300)`, and `(1000,3000)`.
-5. Include the exact-after-overshoot case `(increment, total) = (2,82)` so an overshoot termination is not automatically labeled unreachable.
-6. Include publisher-only, platform-only, both-capped, uncapped-control, increment-aligned, and increment-plus-one cap fixtures.
-7. Include named capped examples `(increment,total,publisher cap,platform cap) = (10,51,1,0)`, `(10,31,0,1)`, `(10,32,1,1)`, `(2,42,1,0)`, `(2,34,3,2)`, `(39,79,39,39)`, `(40,42,40,40)`, and `(11,419,0,1)`.
-8. Include huge-increment edge cases and totals at the lower bound `3`.
-9. Never treat the returned candidate as exact without rerunning the forward calculation.
-10. If exact inversion is required rather than browser-compatible inversion, use an explicit independent search or proof-bound implementation; do not silently inherit the three-step browser loop behavior.
+2. Separate canonical valid-base reachability, arbitrary positive integer input reachability, and forward verification of a possibly noncanonical returned candidate.
+3. Treat arbitrary positive integer input reachability as an arithmetic relaxation only, never as proof that a noncanonical input is a valid market price.
+4. Include increment-boundary cases `39` and `40`; the first uncapped reachable-total miss appears at synthetic increment `40` in this schedule.
+5. Include named uncapped reachable-miss cases `(increment, total) = (40,120)`, `(100,300)`, and `(1000,3000)`.
+6. Include the exact-after-overshoot case `(increment, total) = (2,82)` so an overshoot termination is not automatically labeled unreachable.
+7. Include arbitrary-positive-only `(increment,total) = (2,22)`, unreachable-either-way `(2,5)`, duplicate-positive-input `(2,6)` with lowest representative base `3`, and exact noncanonical inverse candidate `(increment,total,publisher cap,platform cap) = (2,42,1,0)`.
+8. Include publisher-only, platform-only, both-capped, uncapped-control, increment-aligned, and increment-plus-one cap fixtures.
+9. Include named capped examples `(increment,total,publisher cap,platform cap) = (10,51,1,0)`, `(10,31,0,1)`, `(10,32,1,1)`, `(2,42,1,0)`, `(2,34,3,2)`, `(39,79,39,39)`, `(40,42,40,40)`, and `(11,419,0,1)`.
+10. Include huge-increment edge cases and totals at the lower bound `3`.
+11. Never treat the returned candidate as exact without rerunning the forward calculation.
+12. If exact inversion is required rather than browser-compatible inversion, use an explicit independent search or proof-bound implementation; do not silently inherit the three-step browser loop behavior.
 
 ## Owner decisions needed
 
@@ -223,7 +267,7 @@ curl -fsSL --compressed --max-time 30 -o /tmp/economy_common.js \
 node tools/valve_public_increment_probe.js /tmp/economy_common.js
 ```
 
-The Python probe performs independent exact rational forward reachability and inversion. The Node probe performs no network access; it evaluates only the already-fetched public static file with synthetic inputs.
+The Python probe performs independent exact rational canonical/arbitrary-positive forward reachability and inversion. The Node probe performs no network access; it evaluates only the already-fetched public static file with synthetic inputs.
 
 ## Non-goals and safety boundaries
 
