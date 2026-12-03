@@ -87,12 +87,20 @@ jobs:
         timeout-minutes: 1
         continue-on-error: true
         run: |
-          server_date="$(curl -4 -sI --max-time 10 https://api.github.com | grep -i '^date:' | cut -d' ' -f2- | tr -d '\r')" || true
+          server_date="$(curl -4 -sI --max-time 10 https://api.github.com | grep -i '^date:' | head -n 1 | sed 's/^[^:]*:[[:space:]]*//; s/[[:space:]]*$//' | tr -d '\r')" || true
           if [ -z "$server_date" ]; then
             echo "::warning title=Clock skew unknown::Could not read the api.github.com Date header."
             exit 0
           fi
-          skew=$(( $(date -u +%s) - $(date -u -d "$server_date" +%s) ))
+          if ! server_epoch="$(date -u -d "$server_date" +%s 2>/dev/null)"; then
+            echo "::warning title=Clock skew unknown::Could not parse the api.github.com Date header."
+            exit 0
+          fi
+          if ! [[ "$server_epoch" =~ ^-?[0-9]+$ ]]; then
+            echo "::warning title=Clock skew unknown::Could not parse the api.github.com Date header."
+            exit 0
+          fi
+          skew=$(( $(date -u +%s) - server_epoch ))
           if [ "${skew#-}" -gt 120 ]; then
             echo "::warning title=Runner clock skew::Runner clock differs from api.github.com by ${skew}s."
           else
