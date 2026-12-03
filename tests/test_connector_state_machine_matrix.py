@@ -539,6 +539,36 @@ class ConnectorStateMachineMatrixTests(unittest.TestCase):
         with self.assertRaises(harness.ValidationError):
             harness.parse_utc("2026-01-02T00:00:00+01:00")
 
+    def test_fixture_identity_fields_are_explicitly_synthetic(self):
+        identity_keys = {
+            "key",
+            "marketplace",
+            "account_id",
+            "item_id",
+            "external_listing_id",
+            "external_trade_id",
+            "trade_offer_id",
+            "payload_hash",
+            "history_id",
+        }
+
+        def walk(value, path):
+            if isinstance(value, dict):
+                for key, child in value.items():
+                    child_path = f"{path}.{key}"
+                    if key in identity_keys and isinstance(child, str):
+                        self.assertTrue(
+                            child.startswith("synthetic"),
+                            f"{child_path} must use an explicit synthetic identifier",
+                        )
+                    walk(child, child_path)
+            elif isinstance(value, list):
+                for index, child in enumerate(value):
+                    walk(child, f"{path}[{index}]")
+
+        for fixture_path in sorted(FIXTURE_DIR.glob("*.json")):
+            walk(json.loads(fixture_path.read_text(encoding="utf-8")), fixture_path.name)
+
     def test_fixture_backed_offline_command_summary_is_deterministic(self):
         script = Path(__file__).parent / "connector_state_machine_harness.py"
         command = [sys.executable, "-X", "utf8", str(script), str(FIXTURE_DIR)]
