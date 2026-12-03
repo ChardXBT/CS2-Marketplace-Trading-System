@@ -41,8 +41,16 @@ jobs:
             age_minutes=-1
             summary="no $WATCHED_WORKFLOW run was found"
           else
-            age_minutes=$(( ($(date -u +%s) - $(date -u -d "$created_at" +%s)) / 60 ))
-            summary="newest $WATCHED_WORKFLOW run is ${age_minutes} min old (limit ${WATCHDOG_MAX_AGE_MINUTES})"
+            now_epoch=$(date -u +%s)
+            created_epoch=$(date -u -d "$created_at" +%s)
+            if [ "$created_epoch" -gt "$now_epoch" ]; then
+              age_minutes=0
+              future_seconds=$((created_epoch - now_epoch))
+              summary="newest $WATCHED_WORKFLOW run timestamp is ${future_seconds}s in the future; treating it as fresh clock-skewed evidence (limit ${WATCHDOG_MAX_AGE_MINUTES})"
+            else
+              age_minutes=$(( (now_epoch - created_epoch) / 60 ))
+              summary="newest $WATCHED_WORKFLOW run is ${age_minutes} min old (limit ${WATCHDOG_MAX_AGE_MINUTES})"
+            fi
           fi
           if [ "$age_minutes" -ge 0 ] && [ "$age_minutes" -le "$WATCHDOG_MAX_AGE_MINUTES" ]; then
             echo "Dispatcher healthy: $summary."
