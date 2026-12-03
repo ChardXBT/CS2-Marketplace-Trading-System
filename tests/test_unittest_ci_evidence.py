@@ -150,7 +150,7 @@ class UnittestWorkflowRunnerTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Unit test counts: run=0 failures=0 errors=0 skipped=0", result.stdout)
-        self.assertIn("Unit test discovery collected zero tests", result.stderr)
+        self.assertIn("Unit test discovery collected zero tests", result.stdout)
         self.assertNotIn("Unit tests passed.", result.stdout)
         self.assertIn("Ran 0 tests", private_log)
 
@@ -161,7 +161,7 @@ class UnittestWorkflowRunnerTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Unit test counts: run=0 failures=0 errors=0 skipped=0", result.stdout)
-        self.assertIn("Unit test discovery collected zero tests", result.stderr)
+        self.assertIn("Unit test discovery collected zero tests", result.stdout)
         self.assert_public_output_is_sanitized(result, ["test_function_only_secret_name"])
         self.assertIn("Ran 0 tests", private_log)
 
@@ -189,7 +189,7 @@ class UnittestWorkflowRunnerTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Unit test counts: run=1 failures=1 errors=0 skipped=0", result.stdout)
-        self.assertIn("Unit tests failed", result.stderr)
+        self.assertIn("Unit tests failed", result.stdout)
         self.assert_public_output_is_sanitized(
             result,
             ["test_failing_secret_name", "public-token-must-not-leak"],
@@ -203,7 +203,7 @@ class UnittestWorkflowRunnerTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Unit test counts: run=1 failures=0 errors=1 skipped=0", result.stdout)
-        self.assertIn("Unit tests failed", result.stderr)
+        self.assertIn("Unit tests failed", result.stdout)
         self.assert_public_output_is_sanitized(result, ["definitely_missing_private_dependency_zz"])
         self.assertIn("definitely_missing_private_dependency_zz", private_log)
 
