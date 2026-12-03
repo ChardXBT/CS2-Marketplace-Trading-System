@@ -267,6 +267,7 @@ function addCase(target, probe, increment) {
 const aggregate = emptyCounts();
 aggregate.instrumented_candidate_mismatches = 0;
 const positiveBaseReachabilityAggregate = emptyReachabilityCounts();
+positiveBaseReachabilityAggregate.base_input_cases = 0;
 const branchAggregate = emptyBranchCounts();
 const stepDistribution = {};
 const examples = {};
@@ -332,12 +333,14 @@ for (const increment of increments) {
       publisherFee,
       platformFee,
     );
+    const arbitraryBases = arbitraryPositiveBaseValues(totalHi);
     const arbitraryReachability = forwardReachability(
-      arbitraryPositiveBaseValues(totalHi),
+      arbitraryBases,
       increment,
       publisherFee,
       platformFee,
     );
+    positiveBaseReachabilityAggregate.base_input_cases += arbitraryBases.length;
     const reachability = compareReachabilityModels(canonicalReachability, arbitraryReachability);
     addReachabilityCounts(
       positiveBaseReachabilityAggregate,

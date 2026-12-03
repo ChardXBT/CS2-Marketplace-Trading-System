@@ -100,6 +100,8 @@ Across all 9,448,110 synthetic cap-state cases:
 | Inverse forward-verified non-exact | 9,078,313 |
 | Canonically reachable but inverse missed | 760 |
 | Canonically unreachable but inverse exact | 9,528 |
+| Canonically unreachable but inverse exact and arbitrary-positive reachable | 9,528 |
+| Canonically unreachable but inverse exact and not arbitrary-positive reachable | 0 |
 | Forward-verified exact candidates with noncanonical alignment | 137,914 |
 | Exact terminations | 363,308 |
 | Overshoot breaks | 9,084,802 |
@@ -119,7 +121,7 @@ Increment `40` illustrates why all four branch states need fixtures. Across its 
 
 ## Canonical versus arbitrary-positive-input reachability
 
-The two forward-input models were enumerated separately for the same 105 increments, 9 synthetic cap states per increment, and 9,998 buyer totals per state. Counts below are scenario/total case counts, not distinct buyer totals: the same integer total can appear under many increments and cap states. The arbitrary-positive input side evaluated 9,450,000 positive integer `base_amt` inputs in the exact-rational model and the same number again in the JavaScript-shaped/direct public forward path. Exact rational arithmetic and the direct public JavaScript forward path produced identical reachability classifications in this bounded domain.
+The two forward-input models were enumerated separately for the same 105 increments, 9 synthetic cap states per increment, and 9,998 buyer totals per state. Counts below are scenario/total case counts, not distinct buyer totals: the same integer total can appear under many increments and cap states. The arbitrary-positive input side evaluated 9,450,000 positive integer `base_amt` inputs in the exact-rational model, the same number in the Python JavaScript-shaped comparison, and the same number in the direct public JavaScript forward path. Exact rational arithmetic, the JavaScript-shaped model, and the direct public forward path produced identical reachability classifications in this bounded domain.
 
 | Reachability classification across 9,448,110 cases | Count |
 | --- | ---: |
@@ -131,6 +133,8 @@ The two forward-input models were enumerated separately for the same 105 increme
 | Unreachable through either model | 9,070,204 |
 
 Canonical-only reachability is expected to be zero because every canonical valid price is also a positive integer input. The nonzero arbitrary-positive-only count is the important separation: those totals are not attainable from a valid normalized market price in the synthetic model, but they are attainable when the raw `base_amt` argument is allowed to be any positive integer. Totals in the unreachable-either-way class remain unattainable even after that relaxation.
+
+This also resolves the inversion ambiguity from the cap-branch fixtures: all `9,528` canonically unreachable but inverse-forward-verified exact cases were arbitrary-positive reachable, and `0` remained unreachable under the arbitrary-positive-input model. They are therefore unattainable only when canonical valid-market-price alignment is required; they are not unattainable by every positive integer input. The remaining `7,349` arbitrary-positive-only cases did not forward-verify exactly through the three-step inversion loop.
 
 Selected uncapped rows:
 
