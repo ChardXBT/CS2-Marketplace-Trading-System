@@ -119,6 +119,10 @@ def base_result(scenario: Scenario) -> dict[str, Any]:
         "immediate_retry_blocked": False,
         "conflict": False,
         "ledger_restart_roundtrip": False,
+        "pre_restart_receipt": None,
+        "restart_receipt_matches": None,
+        "replay_submit_allowed": None,
+        "positive_reconciliation_confirmed": None,
     }
 
 
@@ -165,10 +169,14 @@ def evaluate(scenario: Scenario) -> dict[str, Any]:
         ledger.record_response(OPERATION_ID, status_code=202)
 
     ledger.reconcile(OPERATION_ID, provider_state="confirmed", provider_operation_id=PROVIDER_OPERATION_ID)
+    pre_restart_receipt = receipt_for(record)
     ledger = OperationLedger.from_dict(ledger.to_dict())
     record = ledger.records[OPERATION_ID]
     result["ledger_restart_roundtrip"] = True
     receipt = receipt_for(record)
+    result["pre_restart_receipt"] = pre_restart_receipt
+    result["restart_receipt_matches"] = pre_restart_receipt == receipt
+    result["positive_reconciliation_confirmed"] = record.state is OperationState.CONFIRMED
     result["receipt"] = receipt
 
     replay_payload = request_payload(replay_price_token(scenario.price_replay))
@@ -191,9 +199,10 @@ def evaluate(scenario: Scenario) -> dict[str, Any]:
             result["conflict"] = True
 
     result["replay_intent_count"] = max(0, len(ledger.records) - 1)
+    result["replay_submit_allowed"] = ledger.can_submit(OPERATION_ID)
     result["receipt_after_replay_attempt"] = receipt_for(record)
     result["final_record_count"] = len(ledger.records)
-    result["outcome"] = "confirmed"
+    result["outcome"] = "confirmed" if result["positive_reconciliation_confirmed"] else "reconciliation_incomplete"
     return result
 
 
@@ -219,6 +228,13 @@ def check_all() -> dict[str, Any]:
             violations.append({"scenario": label, "property": "cooldown_blocks_new_intent"})
         if scenario["callback"] == "conflicting_duplicate" and result["outcome"] == "confirmed" and not result["conflict"]:
             violations.append({"scenario": label, "property": "conflicting_duplicate_callback_held"})
+        if result["outcome"] in {"confirmed", "reconciliation_incomplete"}:
+            if result["replay_submit_allowed"]:
+                violations.append({"scenario": label, "property": "replay_cannot_submit_existing_decision"})
+            if result["restart_receipt_matches"] is not True:
+                violations.append({"scenario": label, "property": "restart_preserves_receipt"})
+            if result["positive_reconciliation_confirmed"] is not True:
+                violations.append({"scenario": label, "property": "positive_reconciliation_confirms"})
         if result["outcome"] == "confirmed":
             if result.get("final_record_count") != 1:
                 violations.append({"scenario": label, "property": "single_durable_operation_record"})
@@ -261,6 +277,9 @@ def check_all() -> dict[str, Any]:
             "cooldown_blocks_new_intent",
             "timeout_blocks_immediate_retry_until_positive_reconciliation",
             "exact_replay_same_receipt",
+            "restart_preserves_receipt",
+            "replay_cannot_submit_existing_decision",
+            "positive_reconciliation_confirms",
             "changed_price_replay_conflicts_without_second_intent",
             "conflicting_duplicate_callback_held_without_receipt_mutation",
         ],

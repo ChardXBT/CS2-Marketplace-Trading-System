@@ -129,6 +129,45 @@ class BidDecisionReplayModelTests(unittest.TestCase):
         self.assertEqual(len({json.dumps(result, sort_keys=True) for result in results}), 1)
         self.assertTrue(all(result["intent_count"] == 1 for result in results))
 
+    def test_restart_integrity_instrumentation_detects_broken_ledgers(self):
+        model = self.model
+
+        class ReplayableLedger(model.OperationLedger):
+            def can_submit(self, operation_id):
+                return True
+
+        class LossyRestartLedger(model.OperationLedger):
+            def to_dict(self):
+                payload = super().to_dict()
+                payload[model.OPERATION_ID]["provider_operation_id"] = None
+                return payload
+
+        class UnconfirmedReconcileLedger(model.OperationLedger):
+            def reconcile(self, operation_id, *, provider_state, provider_operation_id=None):
+                record = super().reconcile(
+                    operation_id,
+                    provider_state="unknown",
+                    provider_operation_id=provider_operation_id,
+                )
+                record.state = model.OperationState.AMBIGUOUS
+                return record
+
+        original = model.OperationLedger
+        try:
+            model.OperationLedger = ReplayableLedger
+            replayable = model.evaluate(self.scenario())
+            self.assertTrue(replayable["replay_submit_allowed"])
+
+            model.OperationLedger = LossyRestartLedger
+            lossy = model.evaluate(self.scenario())
+            self.assertFalse(lossy["restart_receipt_matches"])
+
+            model.OperationLedger = UnconfirmedReconcileLedger
+            unconfirmed = model.evaluate(self.scenario(connector="timeout"))
+            self.assertFalse(unconfirmed["positive_reconciliation_confirmed"])
+        finally:
+            model.OperationLedger = original
+
     def test_exhaustive_bounded_model_properties(self):
         summary = self.model.check_all()
         self.assertEqual(summary["result"], "ok")

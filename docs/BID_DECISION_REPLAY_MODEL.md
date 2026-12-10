@@ -110,9 +110,10 @@ The checker verifies, for every one of the 432 scenarios:
 
 1. One eligible decision produces at most one order intent.
 2. Exact replay produces zero additional intents and the same receipt after a
-   serialized ledger round-trip.
+   serialized ledger round-trip; the pre-restart and post-restart receipts must
+   match, and the existing confirmed decision must not be submittable again.
 3. Timeout marks the operation ambiguous and blocks immediate retry until
-   positive reconciliation.
+   positive reconciliation leaves the durable record in `CONFIRMED` state.
 4. Stale or contradictory feed evidence is held with zero intents.
 5. Damaged souvenirs and non-tournament-sticker ineligible inputs are rejected
    with zero intents.
@@ -136,7 +137,7 @@ Observed deterministic summary: `result=ok`, `scenario_count=432`,
 Final validation on the working tree:
 
 - `PYTHONPATH=. /home/ubuntu/.local/bin/python3.11 -X utf8 tests/test_bid_decision_replay_model.py`:
-  11 tests passed.
+  12 tests passed.
 - `PYTHONPATH=. /home/ubuntu/.local/bin/python3.11 -X utf8 tests/test_bid_sync_receipts.py`:
   40 tests passed.
 - `/home/ubuntu/.local/bin/python3.11 -X utf8 tests/test_python_version_docs.py`:
@@ -144,9 +145,9 @@ Final validation on the working tree:
 - `PYTHONPATH=. /home/ubuntu/.local/bin/python3.11 -X utf8 tests/test_market_contracts.py`:
   7 tests passed.
 - `/home/ubuntu/.local/bin/python3.11 -X utf8 -m unittest discover -s tests -p 'test_*.py'`:
-  94 tests discovered, 31 errors, 0 assertion failures. The 31 errors are the
+  95 tests discovered, 31 errors, 0 assertion failures. The 31 errors are the
   same pre-existing git-crypt ciphertext/null-byte imports as baseline; the
-  63 readable test entries pass.
+  64 readable test entries pass.
 
 ## Counterexample and limits
 
