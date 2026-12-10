@@ -42,3 +42,10 @@ docs/images/** !filter !diff
 /src/market_contracts/** !filter !diff
 /tests/test_market_contracts.py !filter !diff
 /docs/competitor-audit/IMPLEMENTATION_LOG.md !filter !diff
+
+# Public, strategy-free finite bid-decision replay model. The files contain
+# only symbolic generated labels and no prices, account data, credentials or
+# marketplace identifiers.
+/docs/BID_DECISION_REPLAY_MODEL.md !filter !diff
+/tools/bid_decision_replay_model.py !filter !diff
+/tests/test_bid_decision_replay_model.py !filter !diff
