@@ -211,6 +211,14 @@ class MarketContractsTests(unittest.TestCase):
             {"zero": 0, "minimum": 1, "publisher": 10, "platform": 5},
         )
         self.assertEqual(result.total_minor, 116)
+        publisher_only = FeeSchedule(
+            currency="USD",
+            components=(FeeComponent("publisher", 50, 100, cap_minor=10), FeeComponent("platform", 5, 100)),
+        )
+        platform_only = FeeSchedule(
+            currency="USD",
+            components=(FeeComponent("publisher", 50, 100), FeeComponent("platform", 50, 100, cap_minor=20)),
+        )
         both_capped = FeeSchedule(
             currency="USD",
             components=(
@@ -218,7 +226,14 @@ class MarketContractsTests(unittest.TestCase):
                 FeeComponent("platform", 50, 100, cap_minor=20),
             ),
         )
+        uncapped = FeeSchedule(
+            currency="USD",
+            components=(FeeComponent("publisher", 50, 100), FeeComponent("platform", 50, 100)),
+        )
+        self.assertEqual(publisher_only.total_for(100).fees_minor, {"publisher": 10, "platform": 5})
+        self.assertEqual(platform_only.total_for(100).fees_minor, {"publisher": 50, "platform": 20})
         self.assertEqual(both_capped.total_for(100).fees_minor, {"publisher": 10, "platform": 20})
+        self.assertEqual(uncapped.total_for(100).fees_minor, {"publisher": 50, "platform": 50})
 
     def test_fee_schedule_exact_inversion_vectors_and_unreachable_targets(self):
         schedule = FeeSchedule(
@@ -257,6 +272,9 @@ class MarketContractsTests(unittest.TestCase):
             with self.subTest(invalid=invalid):
                 with self.assertRaises(ValueError):
                     schedule.invert(invalid)
+        for below_minimum in (0, 1):
+            with self.subTest(below_minimum=below_minimum):
+                self.assertFalse(schedule.invert(below_minimum).exact)
 
 
     def test_confidence_price_rejects_non_integer_or_invalid_fee_rate_configuration(self):
@@ -266,6 +284,15 @@ class MarketContractsTests(unittest.TestCase):
             with self.subTest(numerator=numerator, denominator=denominator):
                 with self.assertRaises(ValueError):
                     confidence_price(prices, 5, now, now=now, fee_rate_numerator=numerator, fee_rate_denominator=denominator)
+
+
+    def test_cross_provider_unit_examples_require_explicit_units(self):
+        rest_major_units = MinorMoney.from_major("79.03", "EUR", 2)
+        feed_minor_units = MinorMoney(7903, "EUR", 2)
+        csfloat_integer_cents = MinorMoney(260000, "USD", 2)
+        self.assertEqual(rest_major_units, feed_minor_units)
+        self.assertEqual(csfloat_integer_cents.amount_minor, 260000)
+        self.assertNotEqual(feed_minor_units.amount_minor, 79)
 
 
 

@@ -1,14 +1,17 @@
 # Fee and units review
 
-Research date: 2026-12-02. Scope: read-only public research plus plaintext repository code/docs. This document is provider-neutral, contains no live prices, target prices, caps, credentials, authenticated responses, or account data, and does not authorize any live trading behavior.
+Research date: 2026-12-02; rechecked against the current default branch and public static source on 2026-12-11. Scope: read-only public research plus plaintext repository code/docs. This document is provider-neutral, contains no live prices, target prices, caps, credentials, authenticated responses, or account data, and does not authorize any live trading behavior.
 
 ## Repository evidence boundary
 
-`AGENTS.md`, the runtime monitor modules, listing configuration, and most tests in this checkout are git-crypt ciphertext (they start with the `GITCRYPT` blob header). They were not decrypted or inspected. The readable plaintext surfaces reviewed were the root `README.md`, plaintext GitHub workflows, `docs/BID_SYNC_RECEIPTS.md`, `src/bid_sync_receipts/contract.py`, `tools/bid_sync_receipt_contract.py`, `tests/test_bid_sync_receipts.py`, `tests/test_python_version_docs.py`, and anonymous bid-sync fixtures.
+`AGENTS.md`, the runtime monitor modules, listing configuration, and most tests in this checkout are git-crypt ciphertext (they start with the `GITCRYPT` blob header). They were not decrypted or inspected. At the original research date, the readable plaintext surfaces reviewed were the root `README.md`, plaintext GitHub workflows, `docs/BID_SYNC_RECEIPTS.md`, `src/bid_sync_receipts/contract.py`, `tools/bid_sync_receipt_contract.py`, `tests/test_bid_sync_receipts.py`, `tests/test_python_version_docs.py`, and anonymous bid-sync fixtures.
 
-Findings from that plaintext review:
+The 2026-12-11 recheck includes the plaintext `src/market_contracts/` package and `tests/test_market_contracts.py` now present on the default branch. `src/market_contracts/money.py` implements integer minor-unit money, rational fee components, binary-search inversion with forward verification, and conservative confidence pricing. That implementation was included in the gap review below. Its presence does **not** prove that the encrypted runtime monitor uses it or that any live write path is integrated with it.
 
-- No plaintext production fee calculation or cross-provider money normalization implementation was available to audit in this checkout.
+Findings from the plaintext review:
+
+- At the original research time, no plaintext production fee calculation or cross-provider money normalization implementation was available to audit. That is now historical scope, not a current-default-branch claim.
+- The current plaintext market-contract package implements part of this contract, but runtime integration remains encrypted and unaudited in this checkout.
 - The README says a separate CSFloat auto-buyer reports purchase price in cents and a separate Skins.com lister uses decimal precision arithmetic. Those are documentation claims about other services, not verifiable implementation evidence in this repository.
 - The public bid-sync receipt contract intentionally excludes item prices and thresholds from receipts. Its integer checks are metadata safety checks, not a money contract.
 - Because the default `.gitattributes` rule encrypts new files, this exact file is explicitly marked plaintext so the public research remains reviewable. It must remain strategy-free.
@@ -19,7 +22,7 @@ Primary sources:
 
 | Source | Evidence used here |
 | --- | --- |
-| Valve's public [`economy_common.js`](https://community.fastly.steamstatic.com/public/javascript/economy_common.js), fetched 2026-12-02 (HTTP 200, 7,676 bytes, SHA-256 `34dc3c7105886e81679ec7d32b75b2536ead2cb2b21c64021f9c6f254e9be360`) | `ToValidMarketPrice`, `CalculateSingleFee`, `GetPurchasePrice`, `GetListingPriceFromTotal`, and `GetItemPriceFromTotal` define the current browser-side fee rounding and inversion shape. The file contains fallback rates `0.10` and `0.05`; treat actual rates as versioned wallet/fee inputs, not universal constants. |
+| Valve's public [`economy_common.js`](https://community.fastly.steamstatic.com/public/javascript/economy_common.js), captured 2026-12-02 (HTTP 200, 7,676 bytes, SHA-256 `34dc3c7105886e81679ec7d32b75b2536ead2cb2b21c64021f9c6f254e9be360`) | In that dated capture, `ToValidMarketPrice`, `CalculateSingleFee`, `GetPurchasePrice`, `GetListingPriceFromTotal`, and `GetItemPriceFromTotal` defined the browser-side fee rounding and inversion shape. The CDN object is unversioned: a 2026-12-11 recheck returned 5,031 bytes with SHA-256 `673a5f3f68037982140bb83d6298a97c04858d33065464a51fee127eeb950f43`, containing `ToValidMarketPrice`, `CalculateFee`, `GetTotalWithFees`, and `GetItemPriceFromTotal` but not the cap-bearing `CalculateSingleFee`/`GetListingPriceFromTotal` pair. Treat both as dated captures, not proof of current behavior. The captures use fallback rates `0.10` and `0.05`; treat actual rates as versioned wallet/fee inputs, not universal constants. |
 | [Skinport Items API](https://docs.skinport.com/items) | REST examples use decimal numeric price fields such as `26.01` with an explicit currency code. |
 | [Skinport live sale feed](https://docs.skinport.com/websocket/sale-feed) | The documentation explicitly says feed prices are cents and gives `salePrice: 7903` as `79.03 EUR`. |
 | [CSFloat API reference](https://docs.csfloat.com/) | Listing examples use integer prices, and `min_price`/`max_price` query parameters are documented as cents. |
@@ -104,7 +107,7 @@ Required behavior:
 
 ## Valve/Steam Community Market rounding model
 
-The current public Valve browser code uses integer minor units and these core operations. Names are paraphrased into pseudocode; check the source before implementing because the CDN file is unversioned and may change.
+The dated 2026-12-02 public Valve browser capture used integer minor units and these core operations. Names are paraphrased into pseudocode; check the source before implementing because the CDN file is unversioned and did change by the 2026-12-11 recheck.
 
 ```text
 valid_price(n):
@@ -126,7 +129,7 @@ forward_total(base):
          + single_fee(base, platform_rate, platform_cap)
 ```
 
-The use of the original `base` inside both fee calls mirrors the public function; new implementation fixtures should use already-valid integer inputs so the distinction cannot hide a normalization bug. For the common two-decimal USD interpretation discussed in public CS2 analyses, the platform rate is 5%, the publisher/game rate is 10%, both minimums are one cent, and the increment is one cent. Under that schedule, for valid integer `net_cents`:
+The use of the original `base` inside both fee calls mirrors the dated public capture; new implementation fixtures should use already-valid integer inputs so the distinction cannot hide a normalization bug. For the common two-decimal USD interpretation discussed in public CS2 analyses, the platform rate is 5%, the publisher/game rate is 10%, both minimums are one cent, and the increment is one cent. Under that schedule, for valid integer `net_cents`:
 
 ```text
 steam_fee = max(1, floor(net_cents * 5/100))
@@ -134,9 +137,9 @@ game_fee = max(1, floor(net_cents * 10/100))
 buyer_total = net_cents + steam_fee + game_fee
 ```
 
-### Exact inversion shape
+### Browser-loop inversion shape
 
-Valve's inverse path is not just `floor(total / 1.15)`. The current generalized shape, including optional caps, is:
+Valve's dated inverse path is not just `floor(total / 1.15)`. The generalized cap-bearing shape in that capture is:
 
 ```text
 initial_guess = floor(buyer_total / (1 + publisher_rate + platform_rate))
@@ -174,7 +177,7 @@ return max(market_minimum, base) as a candidate requiring forward verification
 
 When neither fee has a positive cap, the cap branch is inactive and the shape reduces to: initial division guess, clamp to `buyer_total - 2 * market_minimum`, valid-price normalization, at most three forward-checked increment steps, then return the candidate. Since no public cap values were needed for this review, fixtures should cover the branch structure generically rather than inventing provider cap amounts.
 
-Critical requirement: after inversion, always rerun `forward_total(candidate)`. If it differs from the desired buyer total, the desired total is not exactly reachable by that fee schedule.
+Critical requirement: after inversion, always rerun `forward_total(candidate)`. If it differs from the desired buyer total, the candidate is non-exact. That alone does **not** prove the desired total is unreachable: the three-step browser loop can miss a reachable total, especially when the increment is greater than one minor unit or cap branches assign an unnormalized base. Named synthetic example: with increment `40`, buyer total `120` is reachable from base `40`, yet the browser loop returns candidate `80`, whose forward total is `160`. Cap branches can also produce a noncanonical candidate that forward-verifies even though no canonical valid base does; for example, synthetic increment `2`, total `42`, publisher cap `1`, and no platform cap returns candidate `39`, whose forward total is `42`. An independent exhaustive/proof-bound search is required before labeling a total unreachable in those generalized cases. The one-cent, no-cap examples below were checked by forward enumeration as well as inversion.
 
 ### Independently recomputed Valve-style examples
 
@@ -225,55 +228,55 @@ This is a representation exercise only; it does not claim the two public example
 
 ## Fixture checklist
 
-Before enabling any implementation or consumer of fee-adjusted cross-provider prices, add offline fixtures for these cases. Fixtures must use synthetic item names and amounts, not live targets, account data, configured caps, or private market observations.
+Before relying on any implementation or consumer of fee-adjusted cross-provider prices, add offline fixtures for these cases. Fixtures must use synthetic item names and amounts, not live targets, account data, configured caps, or private market observations. Checked items are covered by the plaintext `tests/test_market_contracts.py` suite in this revision; unchecked items remain gaps or owner decisions.
 
 ### Money normalization fixtures
 
-- [ ] Decimal major-unit input `"79.03"` with exponent 2 normalizes to integer `7903`.
-- [ ] Integer minor-unit input `7903` with exponent 2 remains `7903` without a second division.
-- [ ] Decimal input `"0.001"` with exponent 2 is rejected as fractional minor units rather than silently rounded.
-- [ ] Missing currency, mismatched currency, null, boolean, NaN, infinity, negative amounts where invalid, and non-numeric strings fail closed.
-- [ ] A zero-decimal currency exponent and a three-decimal currency exponent are represented explicitly rather than assuming every currency uses cents.
-- [ ] A large valid price-like integer is not rescaled by magnitude heuristics.
+- [x] Decimal major-unit input `"79.03"` with exponent 2 normalizes to integer `7903`.
+- [x] Integer minor-unit input `7903` with exponent 2 remains `7903` without a second division.
+- [x] Decimal input `"0.001"` with exponent 2 is rejected as fractional minor units rather than silently rounded.
+- [x] Missing or malformed currency, null, boolean, NaN, infinity, negative amounts where invalid, binary floats, and non-numeric strings fail closed. Cross-currency comparison remains impossible unless explicit FX/provenance support is added.
+- [x] A zero-decimal currency exponent and a three-decimal currency exponent are represented explicitly rather than assuming every currency uses cents.
+- [x] A large valid price-like integer is not rescaled by magnitude heuristics.
 - [ ] JSON boundary behavior is explicit: either safe-integer limits are enforced or decimal-string encoding is required.
 - [ ] Raw value, field name, interface version, unit, currency, price type, quantity basis, and timestamp survive normalization for replay.
 
 ### Fee forward-calculation fixtures
 
-- [ ] Both one-minor-unit minimums bind at net 1, producing total 3 in the Valve-style example.
-- [ ] Independent floor rounding is visible at net 22, 87, and 870.
-- [ ] An exact no-rounding case at net 100 produces total 115.
-- [ ] Optional fee caps are tested for platform-only, publisher-only, both-capped, and uncapped branches without inventing real provider cap values.
+- [x] Both one-minor-unit minimums bind at net 1, producing total 3 in the Valve-style example.
+- [x] Independent floor rounding is visible at net 22, 87, and 870.
+- [x] An exact no-rounding case at net 100 produces total 115.
+- [x] Optional fee caps are tested for platform-only, publisher-only, both-capped, and uncapped configurations without inventing real provider cap values.
 - [ ] Increment rounding is tested for a synthetic increment greater than one minor unit.
-- [ ] A zero or disabled fee component is distinct from a minimum-fee component.
-- [ ] Every result includes a full integer-minor breakdown rather than only a net total.
+- [x] A zero or disabled fee component is distinct from a minimum-fee component.
+- [x] Every result includes a full integer-minor breakdown rather than only a net total.
 
 ### Inverse-calculation fixtures
 
-- [ ] Exact targets 3, 21, 23, 100, 115, 1000, 1998, 2001, and 10000 verify forward after inversion under the synthetic Valve-style schedule.
-- [ ] Unreachable targets 22, 1999, and 2000 are reported as non-exact after forward verification.
+- [x] Exact targets 3, 21, 23, 100, 115, 1000, 1998, 2001, and 10000 verify forward after inversion under the synthetic Valve-style schedule.
+- [x] Unreachable targets 22, 1999, and 2000 are reported as non-exact after forward verification.
 - [ ] Candidate selection for an unreachable target is explicit owner policy: lower attainable value, higher attainable value, or rejection/human review.
-- [ ] Inversion never uses only `total / 1.15`, `total * 0.87`, or another complementary-percentage shortcut.
-- [ ] Cap-binding inversion branches have forward-verification fixtures.
-- [ ] Inputs below the minimum total, zero, negative values, booleans, floats, and values above the contract limit fail closed.
+- [x] Inversion never uses only `total / 1.15`, `total * 0.87`, or another complementary-percentage shortcut.
+- [x] Cap-binding inversion has a forward-verification fixture. Generalized browser-loop cap-branch behavior remains a research fixture gap, not runtime policy.
+- [x] Zero, negative values, booleans, floats, nulls, and non-numeric strings fail closed. A market minimum, price increment, and upper contract limit are not modeled yet, so below-minimum/increment/ceiling behavior remains open.
 
 ### Cross-provider comparison fixtures
 
-- [ ] Skinport-style REST decimal `79.03` and feed integer `7903` normalize to the same amount only because their documented units differ.
+- [x] Skinport-style REST decimal `79.03` and feed integer `7903` normalize to the same amount only because their documented units differ.
 - [ ] A raw 100x mismatch is detected as a unit/provenance failure, not interpreted as a profitable spread.
 - [ ] Equal amounts with different price types (`ask` versus completed sale versus reference) are not treated as interchangeable.
 - [ ] Per-item and total-quantity amounts are not compared without quantity normalization.
 - [ ] Stale and fresh observations are labeled; stale data cannot silently win a comparison.
 - [ ] Values in different currencies remain incomparable unless an explicit FX conversion fixture and rounding rule exist.
-- [ ] CSFloat-style integer-cent examples are parsed as minor units and never re-divided by 100.
+- [x] CSFloat-style integer-cent examples are parsed as minor units and never re-divided by 100.
 
 ## Owner decisions needed
 
-1. Should integer minor units plus currency/exponent become the mandatory canonical money representation for all new cross-provider pricing work in this system?
+1. Integer minor units plus currency/exponent are already the canonical representation in the plaintext market-contract package. Should the owner make that representation mandatory for every new cross-provider pricing consumer, including encrypted runtime integrations?
 2. When a buyer-visible total is unreachable after exact inversion, should the policy choose the lower attainable total, the higher attainable total, or reject and require human review? This must not be decided ad hoc inside pricing code.
 3. Should provider fee schedules be static versioned configuration, fetched versioned metadata, or manually confirmed operator input with an effective date?
 4. Which currencies and minor-unit exponents are in scope for the first implementation: only USD/EUR-style two-decimal currencies, or the full provider-supported currency list?
-5. Should public fixtures encode the Valve-style examples in this repository while the implementation remains git-crypt encrypted, or should implementation and fixtures both remain private until reviewed?
+5. Some Valve-style examples are now public plaintext fixtures. Should remaining provenance, increment, cap-branch, and provider-interface fixtures also be public, or should they remain private until reviewed?
 6. Is the exact-file plaintext exception for `docs/competitor-audit/FEE_UNITS_REVIEW.md` acceptable, or should the owner instead define a broader public `docs/competitor-audit/` plaintext policy?
 
 ## Non-goals and safety boundaries
