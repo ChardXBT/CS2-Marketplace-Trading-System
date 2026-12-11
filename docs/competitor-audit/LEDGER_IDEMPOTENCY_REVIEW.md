@@ -1,19 +1,21 @@
 # Ledger and idempotency review
 
 Date: 2026-12-02
+Review refresh: 2026-12-11
 Status: documentation-only design note. This file proposes no runtime, workflow, price, cap, account, marketplace, or deployment change.
 
 ## Evidence boundary
 
 This review uses only public plaintext evidence:
 
-- this repository's public plaintext `README.md`, `.gitattributes`, GitHub Actions workflow YAML, `docs/BID_SYNC_RECEIPTS.md`, `src/bid_sync_receipts/contract.py`, `tests/test_bid_sync_receipts.py`, and synthetic receipt fixtures at base commit `11948a2ad171eb224c1bef213ca647b260f9bf91`;
+- this repository's public plaintext `README.md`, `.gitattributes`, GitHub Actions workflow YAML, `docs/BID_SYNC_RECEIPTS.md`, `src/bid_sync_receipts/contract.py`, `tests/test_bid_sync_receipts.py`, and synthetic receipt fixtures at original base commit `11948a2ad171eb224c1bef213ca647b260f9bf91`;
+- the plaintext cross-market contract files now present on the rebased review base, especially `src/market_contracts/operations.py`, `tests/test_market_contracts.py`, and `docs/competitor-audit/IMPLEMENTATION_LOG.md`;
 - the public `marcusmalloc/skinshift-public` repository at commit `8aacc8e5d6f74a55d6ed6103b0e667f12ac4fbf0`;
 - public issue and pull-request metadata in this repository.
 
 The repository-wide git-crypt rule means most runtime source, state, test, and documentation blobs in this checkout are ciphertext. In particular, `AGENTS.md` is git-crypt ciphertext in this checkout and could not be read without decrypting secrets-protected content. No git-crypt key, credential, cookie, environment secret, live account, marketplace, or Steam session was used to produce this note. The public README links to related bot repositories, but linked code that is not publicly readable, or public files whose contents are git-crypt ciphertext, is outside the evidence boundary. File names alone are not treated as proof of their contents.
 
-Public draft reviews [#62](https://github.com/ChardXBT/CS2-Marketplace-Trading-System/pull/62), [#63](https://github.com/ChardXBT/CS2-Marketplace-Trading-System/pull/63), and [#64](https://github.com/ChardXBT/CS2-Marketplace-Trading-System/pull/64) reach the same high-level limitation: encrypted implementation and tests prevent honest source-level verification in a locked checkout. This note therefore compares public designs and evidence contracts; it is not a source audit of encrypted runtime behavior.
+Public draft reviews [#62](https://github.com/ChardXBT/CS2-Marketplace-Trading-System/pull/62), [#63](https://github.com/ChardXBT/CS2-Marketplace-Trading-System/pull/63), and [#64](https://github.com/ChardXBT/CS2-Marketplace-Trading-System/pull/64) reach the same high-level limitation: encrypted implementation and tests prevent honest source-level verification in a locked checkout. The newer plaintext `src/market_contracts` package is a narrow exception, but its own implementation log says it is not integrated into the protected monitor write path. This note therefore compares public designs and evidence contracts; it is not a source audit of encrypted runtime behavior.
 
 ## Public findings
 
@@ -44,6 +46,7 @@ The plaintext evidence in this repository shows a different but complementary mo
 4. **The public receipt contract is already idempotent.** `bid-sync-receipt/1` consumers key receipts by `(run_id, attempt)`. Exact canonical duplicates are idempotent, conflicting duplicates fail closed, unknown versions fail closed, malformed types and unsafe integers are rejected, and artifact identity is bound to the same run and attempt. See [BID_SYNC_RECEIPTS lines 141-155](../BID_SYNC_RECEIPTS.md#L141-L155), [contract.py lines 364-410](../../src/bid_sync_receipts/contract.py#L364-L410), and [test_bid_sync_receipts.py lines 75-107](../../tests/test_bid_sync_receipts.py#L75-L107).
 5. **Receipts are metadata evidence, not a money ledger.** The receipt carries counts, timestamps, artifact paths, byte sizes, and digests; it deliberately excludes item names, prices, thresholds, account IDs, marketplace order IDs, trade IDs, credentials, and strategy text. It validates evidence compatibility, not profit, cash movement, or trade settlement. See [BID_SYNC_RECEIPTS lines 3-14](../BID_SYNC_RECEIPTS.md#L3-L14).
 6. **Some evidence objects are immutable while others are mutable snapshots.** The order-book capture is one immutable gzip JSONL object per run/attempt, while `active_bid_prices.json` and `.csv` are mutable exported snapshots committed beside it. A digest proves which bytes a receipt named, but a fixed mutable path can later name different bytes. Consumers need the digest or an immutable archive, not just the path. See [BID_SYNC_RECEIPTS lines 21-37](../BID_SYNC_RECEIPTS.md#L21-L37).
+7. **A plaintext operation-intent contract now exists, but it is not yet a durable money ledger.** `OperationLedger.begin` returns the existing record for an exact operation-ID/payload retry and raises on conflicting reuse; `record_response` classifies timeouts and 5xx responses as ambiguous; `can_submit` returns false after ambiguity; and `reconcile` can later confirm the operation. See [operations.py lines 42-112](../../src/market_contracts/operations.py#L42-L112) and the synthetic timeout test at [test_market_contracts.py lines 85-105](../../tests/test_market_contracts.py#L85-L105). The implementation log states that these contracts are not integrated into the protected monitor write path. The object is an in-memory/serializable contract, not proof of atomic persistence, database concurrency handling, money-entry insertions, compensating corrections, or a complete crash/recovery matrix. Two integration hazards need explicit design before use: `provider_state="absent"` currently becomes `FAILED`, which is safe only when the provider proves non-existence rather than merely omitting evidence, and `expected_direction` validation currently runs only for dry-run records. See [operations.py lines 68-69](../../src/market_contracts/operations.py#L68-L69) and [lines 102-110](../../src/market_contracts/operations.py#L102-L110).
 
 ## Comparison with an append-only integer-cent ledger
 
@@ -51,7 +54,7 @@ The plaintext evidence in this repository shows a different but complementary mo
 | --- | --- | --- |
 | Primary purpose | Preserve runtime state, avoid duplicate marketplace writes, and prove runs through anonymous receipts | Produce an auditable money-movement history independent of current runtime state |
 | Write model | Atomic file replacement, checkpointed mutable snapshots, immutable per-run capture objects, bounded marketplace mutations | Insert-only rows; corrections are signed compensating entries |
-| Idempotency identity | Receipt `(run_id, attempt)`; local ambiguous-write barriers are described but implementation is not public plaintext | Durable operation key generated before the first mutating request, scoped by marketplace, account, operation type, and stable external/natural identity |
+| Idempotency identity | Receipt `(run_id, attempt)`; an unintegrated plaintext `OperationLedger` contract models operation IDs and payload fingerprints, while the protected runtime implementation remains unreadable here | Durable operation key generated before the first mutating request, scoped by marketplace, account, operation type, and stable external/natural identity |
 | Duplicate handling | Exact receipt duplicate ignored; conflicting receipt payload rejected | Exact same key and payload returns/reuses the original entry; same key with different payload is a conflict requiring fail-closed review |
 | Amount representation | Public receipt schema deliberately excludes prices; README mentions cents in user-facing evidence but no public money ledger schema exists | Signed integer cents in a fixed currency; no floats for money; nonzero entries; conversion and fee rounding explicit |
 | State versus evidence | Durable state is a current projection and run artifacts are evidence | Current state is rebuildable from ledger plus event projections; ledger rows are not overwritten when state is corrected |
@@ -99,7 +102,7 @@ A future ledger boundary can use three distinct record families:
 
 ## Migration risks
 
-1. **Encrypted implementation gap.** Most current runtime behavior in this repository is not publicly readable. A migration designed only from this note could miss existing barriers, state shapes, reconciliation order, or operational conventions. Owner-side decrypted review is a prerequisite.
+1. **Encrypted implementation gap.** Most current runtime behavior in this repository is not publicly readable. The plaintext market-contract package is not integrated into the protected write path, so a migration designed only from public files could miss existing barriers, state shapes, reconciliation order, or operational conventions. Owner-side decrypted review is a prerequisite.
 2. **Historical evidence is incomplete.** Git checkpoints, logs, current state files, receipts, and PnL records are not equivalent to a complete money ledger. Backfilled entries must be typed as imports or adjustments and must not be presented as authoritative original facts unless independently verified.
 3. **Duplicate and sibling identity.** Same-name items, relisted items, manually traded items, multiple accounts, and repeated external IDs can make name- or time-based matching unsafe. Migration must key by exact contract/listing/trade identity where available and leave ambiguous rows out.
 4. **Clock skew and paging.** A missing ledger row at one instant is not proof that no purchase or sale happened. Backfill and reconciliation must use coverage windows, contiguous pagination, and server timestamps.
@@ -137,7 +140,7 @@ In every case the safe terminal state is either exact-confirmed, proven-not-sent
 
 ## Offline test cases for any future implementation
 
-Existing executable coverage already tests the public receipt stream: exact duplicates, conflicting duplicates, unknown schema versions, malformed and deeply nested JSON, duplicate object keys, missing/null/wrong types, integer boundaries, unicode/control characters, out-of-order ingestion, artifact path/run mismatch, and closed-schema extra fields. In a normal decrypted development checkout the module command is:
+Existing executable coverage already tests the public receipt stream: exact duplicates, conflicting duplicates, unknown schema versions, malformed and deeply nested JSON, duplicate object keys, missing/null/wrong types, integer boundaries, unicode/control characters, out-of-order ingestion, artifact path/run mismatch, and closed-schema extra fields. `tests/test_market_contracts.py` adds one synthetic operation-timeout reconciliation path, plus fee, identity, budget, snapshot, and read-only adapter contract checks. In a normal decrypted development checkout the receipt module command is:
 
 ```bash
 python -X utf8 -m unittest tests.test_bid_sync_receipts -v
@@ -145,7 +148,7 @@ python -X utf8 -m unittest tests.test_bid_sync_receipts -v
 
 In a locked public checkout, `tests/__init__.py` is ciphertext, so module-package discovery is not a meaningful plaintext validation path.
 
-Those tests do **not** test a money ledger. A future implementation should add offline tests with synthetic data only:
+Those tests do **not** test a money ledger, durable atomic operation persistence, database concurrency, or the complete crash/recovery matrix. A future implementation or hardening of the existing plaintext contract should add offline tests with synthetic data only:
 
 | Test case | Required result |
 | --- | --- |

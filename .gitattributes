@@ -23,10 +23,9 @@ requirements.txt !filter !diff
 /README.md !filter !diff
 docs/images/** !filter !diff
 
-# Public, strategy-free competitor-audit design notes. These files contain
-# public-source comparisons and synthetic test matrices only; they must remain
-# reviewable on GitHub.
-/docs/competitor-audit/** !filter !diff
+# Public, strategy-free competitor-audit design notes. Keep each reviewed
+# file explicitly plaintext without widening the boundary to future audit notes.
+/docs/competitor-audit/LEDGER_IDEMPOTENCY_REVIEW.md !filter !diff
 
 # Public, strategy-free bid-sync receipt compatibility contract and tests.
 # These files contain anonymous fixtures and metadata-only schemas; they must
@@ -37,9 +36,10 @@ docs/images/** !filter !diff
 /tests/fixtures/bid_sync_receipts/** !filter !diff
 /tools/bid_sync_receipt_contract.py !filter !diff
 
-# Public, strategy-free documentation consistency tests. This file reads only
-# plaintext README/workflow version metadata and must remain reviewable on GitHub.
+# Public, strategy-free documentation consistency tests. These files read only
+# plaintext public metadata/docs and must remain reviewable on GitHub.
 /tests/test_python_version_docs.py !filter !diff
+/tests/test_competitor_audit_docs.py !filter !diff
 
 # Cross-market safety contracts are public, strategy-free compatibility code.
 # Keep the implementation and synthetic tests reviewable without unlocking
