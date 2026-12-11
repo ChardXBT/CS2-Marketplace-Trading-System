@@ -141,7 +141,10 @@ class FakeClock:
             raise ValidationError("clock advance must be finite numeric seconds")
         if seconds < 0:
             raise ValidationError("fake clock cannot move backward")
-        self._now = self._now + timedelta(seconds=seconds)
+        try:
+            self._now = self._now + timedelta(seconds=seconds)
+        except (OverflowError, ValueError) as exc:
+            raise ValidationError("clock advance must remain inside the representable UTC range") from exc
         return self._now
 
 
@@ -562,8 +565,15 @@ class AbsenceReconciliationResult:
 def reconcile_absence(
     rows: dict[str, SaleAttempt], snapshot: dict[str, Any], clock: FakeClock
 ) -> AbsenceReconciliationResult:
+    if not isinstance(snapshot, dict):
+        raise ValidationError("observation snapshot must be an object")
+    observed_value = snapshot.get("observed_external_listing_ids") or []
+    if not isinstance(observed_value, list) or any(
+        not isinstance(external_id, str) or not external_id for external_id in observed_value
+    ):
+        raise ValidationError("observed_external_listing_ids must be a list of non-empty strings")
     result = AbsenceReconciliationResult(rows=copy.deepcopy(rows))
-    observed = set(snapshot.get("observed_external_listing_ids") or [])
+    observed = set(observed_value)
     complete = snapshot.get("complete") is True
 
     coverage_start = snapshot.get("coverage_started_at")
@@ -643,6 +653,20 @@ def _history_events_in_row(row: SaleAttempt) -> set[str]:
     return ids
 
 
+def validate_history_event(event: dict[str, Any]) -> None:
+    for field_name in ("history_id", "external_trade_id", "marketplace", "account_id", "item_id"):
+        value = event.get(field_name)
+        if not isinstance(value, str) or not value:
+            raise ValidationError(f"history event {field_name} must be a non-empty synthetic string")
+        if not value.startswith("synthetic"):
+            raise ValidationError(f"history event {field_name} must use an explicit synthetic identifier")
+    amount_cents = event.get("amount_cents")
+    if not isinstance(amount_cents, int) or isinstance(amount_cents, bool):
+        raise ValidationError("history event amount_cents must be an integer")
+    if abs(amount_cents) > MAX_JSON_SAFE_INTEGER:
+        raise ValidationError("history event amount_cents must remain JSON-safe")
+
+
 def ingest_history(
     rows: dict[str, SaleAttempt], events: list[dict[str, Any]], clock: FakeClock
 ) -> HistoryIngestionResult:
@@ -662,6 +686,7 @@ def ingest_history(
             conflict_count += 1
             quarantined.append(copy.deepcopy(event))
             continue
+        validate_history_event(event)
         external_id = event["external_trade_id"]
         canonical = canonical_json(event)
         parse_utc(event["completed_at"])
