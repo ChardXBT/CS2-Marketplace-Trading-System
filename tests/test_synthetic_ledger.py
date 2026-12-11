@@ -419,6 +419,21 @@ class SyntheticLedgerTests(unittest.TestCase):
         self.assertEqual(snapshot["counts"]["ledger_entries"], 4)
         self.assertEqual(snapshot["counts"]["idempotency_conflicts"], 1)
 
+    def test_competitor_audit_plaintext_exemptions_do_not_decrypt_market_contracts(self):
+        def git_filter(path):
+            result = subprocess.run(
+                ["git", "check-attr", "filter", "--", path],
+                cwd=REPO_ROOT,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            return result.stdout.strip().rsplit(" ", 1)[-1]
+
+        self.assertEqual(git_filter("docs/competitor-audit/MARKET_CONTRACTS.md"), "git-crypt")
+        self.assertEqual(git_filter("docs/competitor-audit/LEDGER_IDEMPOTENCY_REVIEW.md"), "unspecified")
+        self.assertEqual(git_filter("docs/competitor-audit/SYNTHETIC_LEDGER_PROTOTYPE.md"), "unspecified")
+
     def test_cli_isolated_end_to_end_and_second_run_is_stable(self):
         db_path = Path(self.temp_dir.name) / "cli.sqlite3"
         command = [
