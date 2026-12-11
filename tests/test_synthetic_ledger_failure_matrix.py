@@ -236,6 +236,54 @@ class SyntheticLedgerFailureMatrixTests(unittest.TestCase):
                     ledger.restore_ledger_state(primary_path, backup_path, NOW)
                 self.assertEqual(primary_path.read_bytes(), primary_bytes)
 
+    def test_restore_rejects_semantically_inconsistent_backup_rows(self):
+        for case in ("ledger_intent_mismatch", "confirmed_intent_without_ledger"):
+            with self.subTest(case=case):
+                case_dir = Path(self.temp_dir.name) / f"semantic-{case}"
+                case_dir.mkdir()
+                primary_path = case_dir / "primary.sqlite3"
+                backup_path = case_dir / "backup.sqlite3"
+                source = ledger.connect(primary_path)
+                ledger.apply_migrations(source, NOW)
+                ledger.import_fixture(source, fixture_document(), NOW)
+                ledger.create_backup(source, backup_path)
+                source.close()
+                primary_bytes = primary_path.read_bytes()
+
+                backup = sqlite3.connect(backup_path)
+                try:
+                    if case == "ledger_intent_mismatch":
+                        trigger_sql = backup.execute(
+                            "SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = 'ledger_entry_append_only_update'"
+                        ).fetchone()[0]
+                        backup.execute("DROP TRIGGER ledger_entry_append_only_update")
+                        backup.execute("UPDATE ledger_entry SET amount_cents = amount_cents + 1")
+                        backup.execute(trigger_sql)
+                    else:
+                        backup.execute(
+                            """
+                            INSERT INTO operation_intent(
+                                idempotency_key, payload_hash, marketplace, account_scope, operation_type,
+                                subject_id, amount_cents, currency, state, dispatch_attempts,
+                                external_transaction_id, evidence_digest, created_at, updated_at
+                            )
+                            SELECT
+                                'sl1:synthetic-market:synthetic-account:purchase_cost:missing-ledger',
+                                payload_hash, marketplace, account_scope, operation_type,
+                                subject_id, amount_cents, currency, 'confirmed', dispatch_attempts,
+                                external_transaction_id, evidence_digest, created_at, updated_at
+                            FROM operation_intent
+                            LIMIT 1
+                            """
+                        )
+                    backup.commit()
+                finally:
+                    backup.close()
+
+                with self.assertRaises(ledger.LedgerValidationError):
+                    ledger.restore_ledger_state(primary_path, backup_path, NOW)
+                self.assertEqual(primary_path.read_bytes(), primary_bytes)
+
     def test_stale_backup_recovery_blocks_automatic_retry_until_positive_evidence(self):
         cases = (
             ("missing-primary", True, "restored_stale_blocked"),

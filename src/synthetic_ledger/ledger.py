@@ -827,6 +827,36 @@ def validate_backup_file(path: str | Path) -> dict[str, Any]:
             raise LedgerValidationError("invalid_backup", "synthetic ledger backup has no schema migration marker")
         if _schema_objects(conn) != _expected_schema_objects():
             raise LedgerValidationError("invalid_backup", "synthetic ledger backup schema does not match the prototype schema")
+        inconsistent_entries = conn.execute(
+            """
+            SELECT COUNT(*)
+            FROM ledger_entry
+            JOIN operation_intent
+              ON operation_intent.operation_intent_id = ledger_entry.operation_intent_id
+            WHERE ledger_entry.idempotency_key != operation_intent.idempotency_key
+               OR ledger_entry.payload_hash != operation_intent.payload_hash
+               OR ledger_entry.entry_type != operation_intent.operation_type
+               OR ledger_entry.amount_cents != operation_intent.amount_cents
+               OR ledger_entry.currency != operation_intent.currency
+               OR ledger_entry.evidence_digest != operation_intent.evidence_digest
+               OR operation_intent.state != 'confirmed'
+               OR operation_intent.external_transaction_id IS NOT ledger_entry.external_transaction_id
+            """
+        ).fetchone()[0]
+        confirmed_without_entries = conn.execute(
+            """
+            SELECT COUNT(*)
+            FROM operation_intent
+            WHERE state = 'confirmed'
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM ledger_entry
+                  WHERE ledger_entry.operation_intent_id = operation_intent.operation_intent_id
+              )
+            """
+        ).fetchone()[0]
+        if inconsistent_entries or confirmed_without_entries:
+            raise LedgerValidationError("invalid_backup", "synthetic ledger backup rows are internally inconsistent")
         return {
             "schema_version": BACKUP_SCHEMA_VERSION,
             "state_digest": ledger_state_digest(conn),
