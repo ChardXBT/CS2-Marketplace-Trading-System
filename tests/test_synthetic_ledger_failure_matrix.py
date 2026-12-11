@@ -296,6 +296,17 @@ class SyntheticLedgerFailureMatrixTests(unittest.TestCase):
         self.assertEqual(second["conflict_count"], 0)
         self.assertEqual(ledger.ledger_state_digest(self.conn), digest_after_first)
 
+    def test_plaintext_gitattributes_are_anchored_to_synthetic_files(self):
+        repo_root = Path(__file__).resolve().parents[1]
+        attribute_lines = (repo_root / ".gitattributes").read_text(encoding="utf-8").splitlines()
+        required = {
+            "/docs/competitor-audit/LEDGER_IDEMPOTENCY_REVIEW.md !filter !diff",
+            "/docs/competitor-audit/SYNTHETIC_LEDGER_PROTOTYPE.md !filter !diff",
+            "/tests/test_synthetic_ledger_failure_matrix.py !filter !diff",
+        }
+        self.assertTrue(required.issubset(set(attribute_lines)))
+        self.assertNotIn("/docs/competitor-audit/** !filter !diff", attribute_lines)
+
     def test_out_of_order_migration_and_import_input_is_deterministic(self):
         purchase = self.payload(occurred_at="2026-01-01T00:00:00Z")
         sale = self.payload(

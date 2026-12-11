@@ -25,8 +25,10 @@ docs/images/** !filter !diff
 
 # Public, strategy-free competitor-audit design notes. These files contain
 # public-source comparisons and synthetic test matrices only; they must remain
-# reviewable on GitHub.
-/docs/competitor-audit/** !filter !diff
+# reviewable on GitHub. Keep the exemptions anchored so unrelated encrypted
+# audit documents remain protected by the repository-wide git-crypt default.
+/docs/competitor-audit/LEDGER_IDEMPOTENCY_REVIEW.md !filter !diff
+/docs/competitor-audit/SYNTHETIC_LEDGER_PROTOTYPE.md !filter !diff
 
 # Public, strategy-free bid-sync receipt compatibility contract and tests.
 # These files contain anonymous fixtures and metadata-only schemas; they must
@@ -42,6 +44,7 @@ docs/images/** !filter !diff
 # reviewable on GitHub.
 /src/synthetic_ledger/** !filter !diff
 /tests/test_synthetic_ledger.py !filter !diff
+/tests/test_synthetic_ledger_failure_matrix.py !filter !diff
 /tests/fixtures/synthetic_ledger/** !filter !diff
 /tools/synthetic_ledger_prototype.py !filter !diff
 
