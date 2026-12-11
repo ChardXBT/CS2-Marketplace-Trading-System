@@ -23,10 +23,12 @@ requirements.txt !filter !diff
 /README.md !filter !diff
 docs/images/** !filter !diff
 
-# Public, strategy-free competitor-audit design notes. These files contain
+# Public, strategy-free competitor-audit design notes. These exact files contain
 # public-source comparisons and synthetic test matrices only; they must remain
-# reviewable on GitHub.
-/docs/competitor-audit/** !filter !diff
+# reviewable on GitHub. Keep the exemption narrow because other files in this
+# directory can require git-crypt protection.
+/docs/competitor-audit/LEDGER_IDEMPOTENCY_REVIEW.md !filter !diff
+/docs/competitor-audit/SYNTHETIC_LEDGER_PROTOTYPE.md !filter !diff
 
 # Public, strategy-free bid-sync receipt compatibility contract and tests.
 # These files contain anonymous fixtures and metadata-only schemas; they must
