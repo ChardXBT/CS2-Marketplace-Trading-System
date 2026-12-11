@@ -36,6 +36,13 @@ docs/images/** !filter !diff
 # plaintext README/workflow version metadata and must remain reviewable on GitHub.
 /tests/test_python_version_docs.py !filter !diff
 
+# Cross-market safety contracts are public, strategy-free compatibility code.
+# Keep the implementation and synthetic tests reviewable without unlocking
+# unrelated runtime state or credentials.
+/src/market_contracts/** !filter !diff
+/tests/test_market_contracts.py !filter !diff
+/docs/competitor-audit/IMPLEMENTATION_LOG.md !filter !diff
+
 # Public, strategy-free offline connector state-machine prototype. These files
 # contain only synthetic identifiers, fake connectors, and fixture data; they
 # must remain reviewable on GitHub.
