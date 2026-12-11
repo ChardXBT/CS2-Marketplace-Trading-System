@@ -448,6 +448,54 @@ class ConnectorStateMachineMatrixTests(unittest.TestCase):
         self.assertTrue(redacted["nested"]["synthetic_fixture"])
         self.assertTrue(redacted["api_key"].startswith("redacted-sha256:"))
 
+
+    def test_redaction_digests_sensitive_nested_containers(self):
+        fixture = load_fixture("redaction_evidence.json")
+        redacted = harness.redact_evidence(fixture["raw_evidence"])
+        container = redacted["nested_secret_container"]["session"]
+        self.assertIsInstance(container, str)
+        self.assertTrue(container.startswith("redacted-sha256:"))
+        encoded = json.dumps(redacted, sort_keys=True)
+        self.assertNotIn("SYNTHETIC_SESSION_NESTED_VALUE_DO_NOT_USE", encoded)
+        self.assertNotIn("safe_operation", container)
+
+    def test_reversed_snapshot_coverage_interval_preserves_absence(self):
+        row = make_row(state="LISTED", external_listing_id="synthetic-absent-listing")
+        snapshot = copy.deepcopy(load_fixture("snapshots.json")["complete_absent"])
+        snapshot["coverage_started_at"], snapshot["coverage_completed_at"] = (
+            snapshot["coverage_completed_at"],
+            snapshot["coverage_started_at"],
+        )
+        reconciled = harness.reconcile_absence({"synthetic-row": row}, snapshot, make_clock())
+        self.assertEqual(reconciled.rows["synthetic-row"].state, "LISTED")
+        self.assertEqual(reconciled.cancelled, [])
+        self.assertEqual(reconciled.preserved_uncertain, ["synthetic-row"])
+
+    def test_malformed_identity_observation_types_fail_closed(self):
+        row = make_row(state="ITEM_SENT", trade_offer_id=None)
+        malformed_observations = [
+            {"trade_offer_id": 123},
+            {"external_listing_id": ["synthetic-external-listing-002"]},
+            {"payload_hash": {"value": "synthetic-payload-hash-002"}},
+        ]
+        for observation in malformed_observations:
+            with self.subTest(observation=observation):
+                with self.assertRaises(harness.ValidationError):
+                    harness.reconcile_identity(row, observation)
+
+    def test_unknown_intent_operation_fails_closed(self):
+        intent = copy.deepcopy(load_fixture("connector_outcomes.json")["create_intent"])
+        intent["operation"] = "delete_listing_without_fixture_support"
+        with self.assertRaises(harness.ValidationError):
+            harness.validate_intent(intent)
+
+    def test_fake_clock_rejects_nonfinite_advance_values(self):
+        clock = make_clock()
+        for value in (float("nan"), float("inf"), float("-inf")):
+            with self.subTest(value=value):
+                with self.assertRaises(harness.ValidationError):
+                    clock.advance(value)
+
     def test_empty_snapshot_and_history_inputs_are_noop_not_cancellations(self):
         row = make_row(state="LISTED")
         empty_snapshot = {
