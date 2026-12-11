@@ -697,14 +697,13 @@ def import_fixture(conn: sqlite3.Connection, fixture: dict[str, Any], now: str) 
         if intent_result["status"] == "conflict":
             conflict_count += 1
             continue
+        ledger_row = None
         if intent_result["status"] == "exact_duplicate":
             exact_duplicate_count += 1
             ledger_row = conn.execute(
                 "SELECT ledger_entry_id FROM ledger_entry WHERE idempotency_key = ?",
                 (key,),
             ).fetchone()
-            if ledger_row is not None:
-                continue
         else:
             created_count += 1
 
@@ -715,7 +714,8 @@ def import_fixture(conn: sqlite3.Connection, fixture: dict[str, Any], now: str) 
             if intent["dispatch_attempts"] != 0 or not _begin_dispatch(conn, key, now):
                 raise RuntimeError("newly created synthetic import intent could not start dispatch")
         elif intent["state"] == "confirmed":
-            raise RuntimeError("confirmed synthetic import intent is missing its ledger row")
+            if ledger_row is None:
+                raise RuntimeError("confirmed synthetic import intent is missing its ledger row")
         elif intent["state"] not in {"dispatching", "ambiguous"}:
             raise RuntimeError(f"synthetic import intent has unexpected state {intent['state']}")
 
@@ -726,6 +726,9 @@ def import_fixture(conn: sqlite3.Connection, fixture: dict[str, Any], now: str) 
             "occurred_at": occurred_at,
         }
         confirmation = record_confirmation(conn, key, evidence, now)
+        if confirmation["status"] == "conflict":
+            conflict_count += 1
+            continue
         if confirmation["status"] not in {"confirmed", "exact_duplicate"}:
             raise RuntimeError(f"synthetic import could not confirm operation {index}: {confirmation['status']}")
 

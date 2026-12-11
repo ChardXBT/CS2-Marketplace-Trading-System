@@ -116,6 +116,36 @@ class SyntheticLedgerTests(unittest.TestCase):
             self.conn.execute("DELETE FROM ledger_entry WHERE ledger_entry_id = ?", (row_id,))
         self.conn.rollback()
 
+    def test_fixture_rerun_with_changed_occurred_at_is_conflict_not_exact_duplicate(self):
+        fixture = fixture_document()
+        import_fixture(self.conn, fixture, NOW)
+        before = (
+            self.scalar("SELECT COUNT(*) FROM ledger_entry"),
+            self.scalar("SELECT SUM(amount_cents) FROM ledger_entry"),
+            self.scalar("SELECT COUNT(*) FROM idempotency_conflict"),
+        )
+        sale_key = self.scalar("SELECT idempotency_key FROM ledger_entry WHERE entry_type = 'sale_proceeds'")
+
+        changed = fixture_document()
+        sale_operation = next(row for row in changed["operations"] if row["operation_type"] == "sale_proceeds")
+        sale_operation["occurred_at"] = "2026-01-06T03:04:05Z"
+        second = import_fixture(self.conn, changed, NOW)
+        third = import_fixture(self.conn, changed, NOW)
+
+        self.assertEqual(self.scalar("SELECT COUNT(*) FROM ledger_entry"), before[0])
+        self.assertEqual(self.scalar("SELECT SUM(amount_cents) FROM ledger_entry"), before[1])
+        self.assertEqual(self.scalar("SELECT COUNT(*) FROM idempotency_conflict"), before[2] + 1)
+        self.assertEqual(second["conflict_count"], before[2] + 1)
+        self.assertEqual(third["conflict_count"], before[2] + 1)
+        self.assertEqual(
+            self.scalar("SELECT occurred_at FROM ledger_entry WHERE idempotency_key = ?", (sale_key,)),
+            "2026-01-03T03:04:05Z",
+        )
+        self.assertEqual(
+            self.scalar("SELECT detail FROM idempotency_conflict WHERE idempotency_key = ?", (sale_key,)),
+            "ledger key conflict",
+        )
+
     def test_exact_duplicate_returns_original_result_without_second_dispatch_or_ledger_row(self):
         payload = self.payload()
         calls = []
