@@ -1,6 +1,7 @@
 import copy
 import json
 import shutil
+import sqlite3
 import tempfile
 import threading
 import unittest
@@ -186,6 +187,54 @@ class SyntheticLedgerFailureMatrixTests(unittest.TestCase):
                     self.assertEqual(verify.execute("SELECT COUNT(*) FROM ledger_entry").fetchone()[0], 4)
                 finally:
                     verify.close()
+
+    def test_restore_rejects_backup_with_incomplete_or_weakened_schema(self):
+        for case in ("missing_columns", "missing_append_only_triggers"):
+            with self.subTest(case=case):
+                case_dir = Path(self.temp_dir.name) / f"schema-{case}"
+                case_dir.mkdir()
+                primary_path = case_dir / "primary.sqlite3"
+                backup_path = case_dir / "backup.sqlite3"
+                primary = ledger.connect(primary_path)
+                ledger.apply_migrations(primary, NOW)
+                primary.close()
+                primary_bytes = primary_path.read_bytes()
+
+                if case == "missing_columns":
+                    backup = sqlite3.connect(backup_path)
+                    try:
+                        for table, key_column in (
+                            ("operation_intent", "operation_intent_id"),
+                            ("ledger_entry", "ledger_entry_id"),
+                            ("idempotency_conflict", "idempotency_key"),
+                            ("projection_total", "entry_type"),
+                            ("operation_recovery_hold", "idempotency_key"),
+                        ):
+                            backup.execute(f"CREATE TABLE {table} ({key_column} INTEGER PRIMARY KEY)")
+                        backup.execute("CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)")
+                        backup.execute(
+                            "INSERT INTO schema_migrations(version, applied_at) VALUES (1, ?)",
+                            (NOW,),
+                        )
+                        backup.commit()
+                    finally:
+                        backup.close()
+                else:
+                    valid_source = ledger.connect(case_dir / "valid-source.sqlite3")
+                    ledger.apply_migrations(valid_source, NOW)
+                    ledger.create_backup(valid_source, backup_path)
+                    valid_source.close()
+                    backup = sqlite3.connect(backup_path)
+                    try:
+                        backup.execute("DROP TRIGGER ledger_entry_append_only_update")
+                        backup.execute("DROP TRIGGER ledger_entry_append_only_delete")
+                        backup.commit()
+                    finally:
+                        backup.close()
+
+                with self.assertRaises(ledger.LedgerValidationError):
+                    ledger.restore_ledger_state(primary_path, backup_path, NOW)
+                self.assertEqual(primary_path.read_bytes(), primary_bytes)
 
     def test_stale_backup_recovery_blocks_automatic_retry_until_positive_evidence(self):
         cases = (

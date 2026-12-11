@@ -771,6 +771,29 @@ def rebuild_projection(conn: sqlite3.Connection) -> dict[str, dict[str, int]]:
     }
 
 
+def _schema_objects(conn: sqlite3.Connection) -> tuple[tuple[str, str, str], ...]:
+    rows = conn.execute(
+        """
+        SELECT type, name, sql
+        FROM sqlite_master
+        WHERE type IN ('table', 'trigger') AND name NOT LIKE 'sqlite_%'
+        ORDER BY type, name
+        """
+    ).fetchall()
+    return tuple((row["type"], row["name"], row["sql"]) for row in rows)
+
+
+def _expected_schema_objects() -> tuple[tuple[str, str, str], ...]:
+    schema_sql = (Path(__file__).with_name("schema.sql")).read_text(encoding="utf-8")
+    memory_conn = sqlite3.connect(":memory:")
+    memory_conn.row_factory = sqlite3.Row
+    try:
+        memory_conn.executescript(schema_sql)
+        return _schema_objects(memory_conn)
+    finally:
+        memory_conn.close()
+
+
 def validate_backup_file(path: str | Path) -> dict[str, Any]:
     """Validate a synthetic SQLite backup and return redacted metadata."""
 
@@ -802,6 +825,8 @@ def validate_backup_file(path: str | Path) -> dict[str, Any]:
         migration = conn.execute("SELECT 1 FROM schema_migrations WHERE version = 1").fetchone()
         if migration is None:
             raise LedgerValidationError("invalid_backup", "synthetic ledger backup has no schema migration marker")
+        if _schema_objects(conn) != _expected_schema_objects():
+            raise LedgerValidationError("invalid_backup", "synthetic ledger backup schema does not match the prototype schema")
         return {
             "schema_version": BACKUP_SCHEMA_VERSION,
             "state_digest": ledger_state_digest(conn),
