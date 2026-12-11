@@ -270,6 +270,8 @@ Before relying on any implementation or consumer of fee-adjusted cross-provider 
 - [ ] Values in different currencies remain incomparable unless an explicit FX conversion fixture and rounding rule exist.
 - [x] CSFloat-style integer-cent examples are parsed as minor units and never re-divided by 100.
 
+Implementation gap not hidden by the checked fixtures: `confidence_price` still exposes a single proportional fee-rate convenience and calculates `net` by subtracting a percentage of the gross median. That is not an exact multi-component buyer-total inversion and must not be treated as a marketplace payout when minimums, independent rounding, increments, or caps apply. Redesigning that API requires the owner policy decision below on unreachable totals; until then, use `FeeSchedule.invert` and its explicit `exact` flag for fee inversion fixtures.
+
 ## Owner decisions needed
 
 1. Integer minor units plus currency/exponent are already the canonical representation in the plaintext market-contract package. Should the owner make that representation mandatory for every new cross-provider pricing consumer, including encrypted runtime integrations?
