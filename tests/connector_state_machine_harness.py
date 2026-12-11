@@ -10,6 +10,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import math
 import os
 import threading
 from dataclasses import dataclass, field
@@ -136,6 +137,8 @@ class FakeClock:
     def advance(self, seconds: int | float) -> datetime:
         if not isinstance(seconds, (int, float)) or isinstance(seconds, bool):
             raise ValidationError("clock advance must be numeric seconds")
+        if isinstance(seconds, float) and not math.isfinite(seconds):
+            raise ValidationError("clock advance must be finite numeric seconds")
         if seconds < 0:
             raise ValidationError("fake clock cannot move backward")
         self._now = self._now + timedelta(seconds=seconds)
@@ -387,6 +390,8 @@ def validate_intent(intent: dict[str, Any]) -> None:
     for field_name in ("key", "operation", "marketplace", "account_id", "item_id"):
         if not isinstance(intent.get(field_name), str) or not intent[field_name]:
             raise ValidationError(f"intent {field_name} must be a non-empty synthetic string")
+    if intent["operation"] != "create_listing":
+        raise ValidationError("intent operation is not supported by the synthetic fixture connector")
     for field_name in ("key", "marketplace", "account_id", "item_id"):
         if not intent[field_name].startswith("synthetic"):
             raise ValidationError(f"intent {field_name} must use an explicit synthetic identifier")
@@ -492,6 +497,26 @@ def apply_transition(
 
 
 def reconcile_identity(row: SaleAttempt, observation: dict[str, Any]) -> SaleAttempt:
+    if not isinstance(observation, dict):
+        raise ValidationError("identity observation must be an object")
+    for field_name in (
+        "marketplace",
+        "account_id",
+        "item_id",
+        "external_listing_id",
+        "trade_offer_id",
+        "payload_hash",
+    ):
+        observed = observation.get(field_name)
+        if observed is not None and (not isinstance(observed, str) or not observed):
+            raise ValidationError(f"identity observation {field_name} must be null or a non-empty string")
+    observed_price = observation.get("price_cents")
+    if observed_price is not None:
+        if not isinstance(observed_price, int) or isinstance(observed_price, bool):
+            raise ValidationError("identity observation price_cents must be null or an integer")
+        if abs(observed_price) > MAX_JSON_SAFE_INTEGER:
+            raise ValidationError("identity observation price_cents must remain JSON-safe")
+
     next_row = copy.deepcopy(row)
     conflicts = []
 
@@ -546,6 +571,8 @@ def reconcile_absence(
     coverage_interval = None
     if coverage_start is not None and coverage_end is not None:
         coverage_interval = (parse_utc(coverage_start), parse_utc(coverage_end))
+        if coverage_interval[1] < coverage_interval[0]:
+            complete = False
     else:
         complete = False
 
@@ -739,12 +766,12 @@ def _sensitive_key(key: str) -> bool:
 
 
 def redact_evidence(value: Any, key: str = "") -> Any:
+    if key and _sensitive_key(key):
+        return _redaction_digest(value)
     if isinstance(value, dict):
         return {str(child_key): redact_evidence(child_value, str(child_key)) for child_key, child_value in value.items()}
     if isinstance(value, list):
         return [redact_evidence(item, key) for item in value]
-    if key and _sensitive_key(key):
-        return _redaction_digest(value)
     if isinstance(value, str):
         stripped = value.strip()
         if stripped.startswith("{") or stripped.startswith("["):

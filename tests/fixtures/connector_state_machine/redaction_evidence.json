@@ -16,7 +16,7 @@
       "synthetic_fixture": true,
       "canonical_event": "{\"account_id\":\"synthetic-account-001\",\"item_id\":\"synthetic-item-001\",\"price_cents\":1000,\"safe_operation\":\"create_listing\"}"
     },
-    "nested_secret_container": {
+    "nested_container": {
       "session": {
         "value": "SYNTHETIC_SESSION_NESTED_VALUE_DO_NOT_USE",
         "safe_operation": "create_listing"

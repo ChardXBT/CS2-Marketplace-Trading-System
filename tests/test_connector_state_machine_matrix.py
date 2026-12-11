@@ -452,7 +452,7 @@ class ConnectorStateMachineMatrixTests(unittest.TestCase):
     def test_redaction_digests_sensitive_nested_containers(self):
         fixture = load_fixture("redaction_evidence.json")
         redacted = harness.redact_evidence(fixture["raw_evidence"])
-        container = redacted["nested_secret_container"]["session"]
+        container = redacted["nested_container"]["session"]
         self.assertIsInstance(container, str)
         self.assertTrue(container.startswith("redacted-sha256:"))
         encoded = json.dumps(redacted, sort_keys=True)
