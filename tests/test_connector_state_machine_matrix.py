@@ -496,6 +496,48 @@ class ConnectorStateMachineMatrixTests(unittest.TestCase):
                 with self.assertRaises(harness.ValidationError):
                     clock.advance(value)
 
+
+    def test_snapshot_observed_ids_must_be_list_of_non_empty_strings(self):
+        row = make_row(state="LISTED", external_listing_id="synthetic-absent-listing")
+        for malformed in (
+            "synthetic-absent-listing",
+            [None],
+            [123],
+            ["synthetic-observed-listing", ""],
+        ):
+            snapshot = copy.deepcopy(load_fixture("snapshots.json")["complete_absent"])
+            snapshot["observed_external_listing_ids"] = malformed
+            with self.subTest(malformed=malformed):
+                with self.assertRaises(harness.ValidationError):
+                    harness.reconcile_absence({"synthetic-row": row}, snapshot, make_clock())
+
+    def test_history_events_validate_types_and_synthetic_identity_before_rows(self):
+        valid = load_fixture("history_events.json")["manual_out_of_band_sale"]
+        malformed_events = []
+        for field, value in (
+            ("history_id", 7),
+            ("external_trade_id", 99),
+            ("marketplace", ""),
+            ("account_id", "real-account-looking-value"),
+            ("item_id", None),
+            ("amount_cents", "1000"),
+            ("amount_cents", 2**53),
+        ):
+            event = copy.deepcopy(valid)
+            event[field] = value
+            malformed_events.append((field, event))
+        for field, event in malformed_events:
+            with self.subTest(field=field):
+                with self.assertRaises(harness.ValidationError):
+                    harness.ingest_history({}, [event], make_clock())
+
+    def test_fake_clock_rejects_huge_advance_values(self):
+        clock = make_clock()
+        for value in (10**20, 1e20):
+            with self.subTest(value=value):
+                with self.assertRaises(harness.ValidationError):
+                    clock.advance(value)
+
     def test_empty_snapshot_and_history_inputs_are_noop_not_cancellations(self):
         row = make_row(state="LISTED")
         empty_snapshot = {
