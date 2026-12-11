@@ -18,15 +18,17 @@ class MinorMoney:
     def __post_init__(self) -> None:
         if not isinstance(self.amount_minor, int) or isinstance(self.amount_minor, bool) or self.amount_minor < 0:
             raise ValueError("amount_minor must be a non-negative integer")
-        if len(self.currency) != 3 or not self.currency.isalpha() or self.currency.upper() != self.currency:
+        if not _valid_currency(self.currency):
             raise ValueError("currency must be an uppercase ISO 4217 code")
-        if not isinstance(self.exponent, int) or not 0 <= self.exponent <= 9:
+        if not isinstance(self.exponent, int) or isinstance(self.exponent, bool) or not 0 <= self.exponent <= 9:
             raise ValueError("exponent must be between 0 and 9")
 
     @classmethod
     def from_major(cls, value: str | Decimal, currency: str, exponent: int = 2) -> "MinorMoney":
+        if not isinstance(value, (str, Decimal)):
+            raise ValueError("major amount must be decimal text or an exact Decimal")
         try:
-            decimal_value = Decimal(str(value))
+            decimal_value = value if isinstance(value, Decimal) else Decimal(value)
         except (InvalidOperation, ValueError) as exc:
             raise ValueError("major amount must be decimal text") from exc
         if not decimal_value.is_finite() or decimal_value < 0:
@@ -46,8 +48,20 @@ class FeeComponent:
     cap_minor: int | None = None
 
     def __post_init__(self) -> None:
-        if not self.component_id or self.rate_numerator < 0 or self.rate_denominator <= 0:
-            raise ValueError("invalid fee component")
+        integer_fields = (
+            ("rate_numerator", self.rate_numerator),
+            ("rate_denominator", self.rate_denominator),
+            ("minimum_minor", self.minimum_minor),
+        )
+        if self.cap_minor is not None:
+            integer_fields += (("cap_minor", self.cap_minor),)
+        if not isinstance(self.component_id, str) or not self.component_id:
+            raise ValueError("fee component id must be a non-empty string")
+        for name, value in integer_fields:
+            if not isinstance(value, int) or isinstance(value, bool):
+                raise ValueError(f"{name} must be an integer")
+        if self.rate_numerator < 0 or self.rate_denominator <= 0:
+            raise ValueError("invalid fee component rate")
         if self.minimum_minor < 0 or (self.cap_minor is not None and self.cap_minor < 0):
             raise ValueError("fee minimum and cap must be non-negative")
 
@@ -76,6 +90,15 @@ class FeeSchedule:
     currency: str
     components: tuple[FeeComponent, ...]
     version: str = "unversioned"
+
+    def __post_init__(self) -> None:
+        if not _valid_currency(self.currency):
+            raise ValueError("currency must be an uppercase ISO 4217 code")
+        if not isinstance(self.components, tuple) or any(not isinstance(component, FeeComponent) for component in self.components):
+            raise ValueError("components must be FeeComponent instances")
+        component_ids = [component.component_id for component in self.components]
+        if len(component_ids) != len(set(component_ids)):
+            raise ValueError("fee component ids must be unique")
 
     def total_for(self, base_minor: int) -> FeeResult:
         if not isinstance(base_minor, int) or isinstance(base_minor, bool) or base_minor < 0:
@@ -129,6 +152,15 @@ def confidence_price(
     max_age: timedelta = timedelta(hours=1),
 ) -> ConfidencePrice:
     now = now or datetime.now(timezone.utc)
+    if (
+        not isinstance(fee_rate_numerator, int)
+        or isinstance(fee_rate_numerator, bool)
+        or not isinstance(fee_rate_denominator, int)
+        or isinstance(fee_rate_denominator, bool)
+        or fee_rate_numerator < 0
+        or fee_rate_denominator <= 0
+    ):
+        raise ValueError("fee rate must use a non-negative integer numerator and positive integer denominator")
     if observed_at.tzinfo is None or now.tzinfo is None:
         raise ValueError("timestamps must include a timezone")
     values = tuple(prices_minor)
@@ -148,3 +180,12 @@ def confidence_price(
     net = gross - (gross * fee_rate_numerator // fee_rate_denominator)
     confidence = min(1.0, 0.5 + min(len(values), 20) / 40 + min(liquidity, 20) / 40)
     return ConfidencePrice(True, gross, net, len(values), liquidity, age, confidence, ())
+
+
+def _valid_currency(currency: object) -> bool:
+    return (
+        isinstance(currency, str)
+        and len(currency) == 3
+        and currency.isalpha()
+        and currency.upper() == currency
+    )
