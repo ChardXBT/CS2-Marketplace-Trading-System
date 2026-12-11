@@ -27,6 +27,8 @@ class MinorMoney:
     def from_major(cls, value: str | Decimal, currency: str, exponent: int = 2) -> "MinorMoney":
         if not isinstance(value, (str, Decimal)):
             raise ValueError("major amount must be decimal text or an exact Decimal")
+        if not isinstance(exponent, int) or isinstance(exponent, bool) or not 0 <= exponent <= 9:
+            raise ValueError("exponent must be between 0 and 9")
         try:
             decimal_value = value if isinstance(value, Decimal) else Decimal(value)
         except (InvalidOperation, ValueError) as exc:
@@ -55,7 +57,7 @@ class FeeComponent:
         )
         if self.cap_minor is not None:
             integer_fields += (("cap_minor", self.cap_minor),)
-        if not isinstance(self.component_id, str) or not self.component_id:
+        if not isinstance(self.component_id, str) or not self.component_id.strip():
             raise ValueError("fee component id must be a non-empty string")
         for name, value in integer_fields:
             if not isinstance(value, int) or isinstance(value, bool):
@@ -161,6 +163,14 @@ def confidence_price(
         or fee_rate_denominator <= 0
     ):
         raise ValueError("fee rate must use a non-negative integer numerator and positive integer denominator")
+    if (
+        not isinstance(minimum_comparables, int)
+        or isinstance(minimum_comparables, bool)
+        or minimum_comparables <= 0
+        or not isinstance(liquidity, int)
+        or isinstance(liquidity, bool)
+    ):
+        raise ValueError("minimum_comparables must be a positive integer and liquidity must be an integer")
     if observed_at.tzinfo is None or now.tzinfo is None:
         raise ValueError("timestamps must include a timezone")
     values = tuple(prices_minor)
@@ -185,6 +195,7 @@ def confidence_price(
 def _valid_currency(currency: object) -> bool:
     return (
         isinstance(currency, str)
+        and currency.isascii()
         and len(currency) == 3
         and currency.isalpha()
         and currency.upper() == currency

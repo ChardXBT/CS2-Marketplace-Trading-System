@@ -295,6 +295,35 @@ class MarketContractsTests(unittest.TestCase):
         self.assertNotEqual(feed_minor_units.amount_minor, 79)
 
 
+    def test_money_contracts_reject_unicode_currency_whitespace_ids_and_bad_runtime_config(self):
+        with self.assertRaises(ValueError):
+            MinorMoney(1, "USÄ", 2)
+        with self.assertRaises(ValueError):
+            MinorMoney.from_major("1.00", "USD", "2")
+        with self.assertRaises(ValueError):
+            FeeComponent("   ", 5, 100)
+        now = datetime(2026, 12, 2, tzinfo=UTC)
+        for kwargs in (
+            {"minimum_comparables": 0},
+            {"minimum_comparables": True},
+            {"liquidity": True},
+            {"liquidity": 1.5},
+        ):
+            with self.subTest(kwargs=kwargs):
+                liquidity = kwargs.pop("liquidity", 5)
+                with self.assertRaises(ValueError):
+                    confidence_price((1000,) * 5, liquidity, now, now=now, **kwargs)
+
+    def test_confidence_price_handles_empty_duplicate_and_out_of_order_comparables(self):
+        now = datetime(2026, 12, 2, tzinfo=UTC)
+        empty = confidence_price((), 5, now, now=now)
+        self.assertFalse(empty.accepted)
+        self.assertIn("thin_comparables", empty.reasons)
+        result = confidence_price((1200, 1000, 1000, 1100, 1000), 5, now, now=now)
+        self.assertTrue(result.accepted)
+        self.assertEqual(result.gross_minor, 1000)
+
+
 
 if __name__ == "__main__":
     unittest.main()

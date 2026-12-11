@@ -235,7 +235,7 @@ Before relying on any implementation or consumer of fee-adjusted cross-provider 
 - [x] Decimal major-unit input `"79.03"` with exponent 2 normalizes to integer `7903`.
 - [x] Integer minor-unit input `7903` with exponent 2 remains `7903` without a second division.
 - [x] Decimal input `"0.001"` with exponent 2 is rejected as fractional minor units rather than silently rounded.
-- [x] Missing or malformed currency, null, boolean, NaN, infinity, negative amounts where invalid, binary floats, and non-numeric strings fail closed. Cross-currency comparison remains impossible unless explicit FX/provenance support is added.
+- [x] Missing, malformed, lowercase, or non-ASCII currency, null, boolean, NaN, infinity, negative amounts where invalid, binary floats, and non-numeric strings fail closed. Cross-currency comparison remains impossible unless explicit FX/provenance support is added.
 - [x] A zero-decimal currency exponent and a three-decimal currency exponent are represented explicitly rather than assuming every currency uses cents.
 - [x] A large valid price-like integer is not rescaled by magnitude heuristics.
 - [ ] JSON boundary behavior is explicit: either safe-integer limits are enforced or decimal-string encoding is required.
