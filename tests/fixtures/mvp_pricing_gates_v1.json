@@ -1,0 +1,10 @@
+{"schema":"mvp-pricing-gates/v1","upstream_issues":["cs2-trading-site#94","cs2-trading-site#95","csgo-price-checker#17","market-intel#216"],"gates":[
+{"key":"canonical-item-identity","status":"ready","evidence":"fixture-contract"},
+{"key":"base-price","status":"ready","evidence":"fixture-reference"},
+{"key":"sticker-aware-unknown-state","status":"ready","evidence":"fixture-review-packet"},
+{"key":"provenance","status":"ready","evidence":"fixture-provenance-report"},
+{"key":"fees","status":"ready","evidence":"fixture-fee-model"},
+{"key":"liquidity","status":"ready","evidence":"fixture-exit-model"},
+{"key":"human-review","status":"ready","evidence":"manual-review-gate"},
+{"key":"rollback","status":"ready","evidence":"rollback-drill-fixture"}],
+"proposed_features":["canonical-item-identity","base-price","sticker-aware-unknown-state","provenance","fees","liquidity","human-review","rollback","automatic-live-trading","public-listing","dynamic-fees"]}

@@ -1,0 +1,66 @@
+{
+  "schema_version": "synthetic-ledger-fixture/1",
+  "description": "Offline synthetic idempotency fixture. All identities, amounts, digests and external transaction IDs are generated test values, not market data.",
+  "operations": [
+    {
+      "marketplace": "synthetic-market",
+      "account_scope": "synthetic-account",
+      "operation_type": "purchase_cost",
+      "subject_id": "synthetic-subject-0001",
+      "amount_cents": -1250,
+      "currency": "USD",
+      "evidence_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "occurred_at": "2026-01-02T03:04:05Z"
+    },
+    {
+      "marketplace": "synthetic-market",
+      "account_scope": "synthetic-account",
+      "operation_type": "purchase_cost",
+      "subject_id": "synthetic-subject-0001",
+      "amount_cents": -1250,
+      "currency": "USD",
+      "evidence_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "occurred_at": "2026-01-02T03:04:05Z"
+    },
+    {
+      "marketplace": "synthetic-market",
+      "account_scope": "synthetic-account",
+      "operation_type": "sale_proceeds",
+      "subject_id": "synthetic-subject-0001",
+      "amount_cents": 2500,
+      "currency": "USD",
+      "evidence_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "occurred_at": "2026-01-03T03:04:05Z"
+    },
+    {
+      "marketplace": "synthetic-market",
+      "account_scope": "synthetic-account",
+      "operation_type": "reversal",
+      "subject_id": "synthetic-subject-0001",
+      "amount_cents": -2500,
+      "currency": "USD",
+      "evidence_digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "occurred_at": "2026-01-04T03:04:05Z"
+    },
+    {
+      "marketplace": "synthetic-market",
+      "account_scope": "synthetic-account",
+      "operation_type": "adjustment",
+      "subject_id": "synthetic-subject-0001",
+      "amount_cents": -25,
+      "currency": "USD",
+      "evidence_digest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "occurred_at": "2026-01-05T03:04:05Z"
+    },
+    {
+      "marketplace": "synthetic-market",
+      "account_scope": "synthetic-account",
+      "operation_type": "purchase_cost",
+      "subject_id": "synthetic-subject-0001",
+      "amount_cents": -1251,
+      "currency": "USD",
+      "evidence_digest": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "occurred_at": "2026-01-02T03:04:05Z"
+    }
+  ]
+}

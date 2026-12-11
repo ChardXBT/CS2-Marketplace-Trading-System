@@ -31,14 +31,34 @@ jobs:
           persist-credentials: false
 
       - name: Set up Python
+        id: setup_python
         timeout-minutes: 5
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 
       - name: Prepare git-crypt
+        id: prepare_git_crypt
         timeout-minutes: 8
         run: bash .github/scripts/prepare_git_crypt.sh
+
+      # Dependencies use only plaintext requirements and wheels; install them
+      # before unlock so the plaintext reporter can still run after unlock fails.
+      - name: Install dependencies
+        id: dependencies
+        timeout-minutes: 7
+        env:
+          PIP_RETRIES: "5"
+        run: python -m pip install --disable-pip-version-check --no-index --find-links .github/vendor/wheels -r requirements.txt
+
+      - name: Verify vendored wheelhouse matches requirements
+        id: verify_wheels
+        timeout-minutes: 5
+        # Online on purpose: a requirements.txt bump without refreshed wheels
+        # must fail here, on push, not inside a production run.
+        run: |
+          python -m pip download --disable-pip-version-check -q -r requirements.txt -d /tmp/w --no-deps
+          diff -r /tmp/w .github/vendor/wheels
 
       - name: Unlock git-crypt
         id: unlock
@@ -51,35 +71,16 @@ jobs:
           printf '%s' "$GIT_CRYPT_KEY" | base64 -d > git-crypt-key
           git-crypt unlock git-crypt-key
 
-      - name: Install dependencies
-        timeout-minutes: 7
-        env:
-          PIP_RETRIES: "5"
-        run: python -m pip install --disable-pip-version-check --no-index --find-links .github/vendor/wheels -r requirements.txt
-
-      - name: Verify vendored wheelhouse matches requirements
-        timeout-minutes: 5
-        # Online on purpose: a requirements.txt bump without refreshed wheels
-        # must fail here, on push, not inside a production run.
-        run: |
-          python -m pip download --disable-pip-version-check -q -r requirements.txt -d /tmp/w --no-deps
-          diff -r /tmp/w .github/vendor/wheels
-
       - name: Run tests
         id: tests
         timeout-minutes: 10
         # No marketplace or Discord credentials are provided to this step: the
         # suite mocks every external call, and a stray live request must fail.
-        run: |
-          printf '[WORKFLOW] unit tests for %s\n' "$GITHUB_SHA" > "$RUNTIME_PRIVATE_LOG"
-          # Detailed output (test names, simulated bot messages) stays out of the
-          # public job log and is delivered to the private run-log webhook.
-          if PYTHONUNBUFFERED=1 PYTHONIOENCODING=utf-8 python -X utf8 -m unittest discover -s tests -p "test_*.py" >> "$RUNTIME_PRIVATE_LOG" 2>&1; then
-            echo "Unit tests passed."
-          else
-            echo "::error title=Unit tests failed::Detailed output was kept out of Actions logs and sent to the private run-log webhook."
-            exit 1
-          fi
+        # Detailed output (test names, simulated bot messages) stays out of the
+        # public job log and is delivered to the private run-log webhook. The
+        # plaintext runner exposes only aggregate numeric counts and rejects
+        # zero-test discovery.
+        run: bash .github/scripts/run_unit_tests.sh
 
       - name: Verify the test run left the checkout unchanged
         id: worktree
@@ -95,7 +96,7 @@ jobs:
           echo "Checkout unchanged by the test run."
 
       - name: Send logs to Discord
-        if: ${{ always() && steps.unlock.outcome == 'success' }}
+        if: ${{ always() && steps.checkout.outcome == 'success' }}
         # Observability must not rewrite the test result; the helper still exits
         # nonzero and emits a warning when delivery fails.
         continue-on-error: true
@@ -105,6 +106,10 @@ jobs:
           RUN_URL: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}
           JOB_STATUS: ${{ job.status }}
           CHECKOUT_OUTCOME: ${{ steps.checkout.outcome }}
+          SETUP_PYTHON_OUTCOME: ${{ steps.setup_python.outcome }}
+          PREPARE_GIT_CRYPT_OUTCOME: ${{ steps.prepare_git_crypt.outcome }}
+          DEPENDENCIES_OUTCOME: ${{ steps.dependencies.outcome }}
+          WHEELHOUSE_OUTCOME: ${{ steps.verify_wheels.outcome }}
           UNLOCK_OUTCOME: ${{ steps.unlock.outcome }}
           VALIDATION_OUTCOME: ${{ steps.worktree.outcome }}
           MONITOR_OUTCOME: ${{ steps.tests.outcome }}

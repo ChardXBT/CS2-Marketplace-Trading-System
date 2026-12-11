@@ -36,27 +36,52 @@ jobs:
           RUN_URL: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
-          created_at="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$WATCHED_WORKFLOW/runs?per_page=1" --jq '.workflow_runs[0].created_at // empty')"
-          if [ -z "$created_at" ]; then
-            age_minutes=-1
+          alert_title="Dispatcher stalled"
+          freshness_unknown=false
+          if ! created_at="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$WATCHED_WORKFLOW/runs?per_page=1" --jq '.workflow_runs[0].created_at // empty' 2>/dev/null)"; then
+            freshness_unknown=true
+            summary="GitHub API failure while checking newest $WATCHED_WORKFLOW run"
+          elif [ -z "$created_at" ]; then
             summary="no $WATCHED_WORKFLOW run was found"
+          elif ! [[ "$created_at" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] ||
+               ! created_epoch="$(date -u -d "$created_at" +%s 2>/dev/null)" ||
+               ! [[ "$created_epoch" =~ ^-?[0-9]+$ ]]; then
+            freshness_unknown=true
+            summary="newest $WATCHED_WORKFLOW run has an unparseable created_at timestamp"
           else
-            age_minutes=$(( ($(date -u +%s) - $(date -u -d "$created_at" +%s)) / 60 ))
+            now_epoch=$(date -u +%s)
+            if [ "$created_epoch" -gt "$now_epoch" ]; then
+              future_seconds=$((created_epoch - now_epoch))
+              echo "Dispatcher healthy: newest $WATCHED_WORKFLOW run timestamp is ${future_seconds}s in the future; treating it as fresh clock-skewed evidence."
+              exit 0
+            fi
+            age_minutes=$(( (now_epoch - created_epoch) / 60 ))
             summary="newest $WATCHED_WORKFLOW run is ${age_minutes} min old (limit ${WATCHDOG_MAX_AGE_MINUTES})"
-          fi
-          if [ "$age_minutes" -ge 0 ] && [ "$age_minutes" -le "$WATCHDOG_MAX_AGE_MINUTES" ]; then
-            echo "Dispatcher healthy: $summary."
-            exit 0
+            if [ "$age_minutes" -le "$WATCHDOG_MAX_AGE_MINUTES" ]; then
+              echo "Dispatcher healthy: $summary."
+              exit 0
+            fi
           fi
 
-          if [ "$WATCHDOG_REDISPATCH" = "true" ]; then
-            default_branch="$(gh api "repos/$GITHUB_REPOSITORY" --jq '.default_branch')"
-            gh workflow run "$WATCHED_WORKFLOW" --repo "$GITHUB_REPOSITORY" --ref "$default_branch"
-            summary="$summary; re-dispatched once"
+          if [ "$freshness_unknown" = "true" ]; then
+            alert_title="Dispatcher watchdog check failed"
+            if [ "$WATCHDOG_REDISPATCH" = "true" ]; then
+              summary="$summary; re-dispatch skipped because run freshness is unknown"
+            fi
+          elif [ "$WATCHDOG_REDISPATCH" = "true" ]; then
+            if ! default_branch="$(gh api "repos/$GITHUB_REPOSITORY" --jq '.default_branch' 2>/dev/null)"; then
+              alert_title="Dispatcher watchdog check failed"
+              summary="$summary; re-dispatch skipped because GitHub API failure while reading the repository default branch"
+            elif ! gh workflow run "$WATCHED_WORKFLOW" --repo "$GITHUB_REPOSITORY" --ref "$default_branch" >/dev/null 2>&1; then
+              alert_title="Dispatcher watchdog check failed"
+              summary="$summary; re-dispatch failed"
+            else
+              summary="$summary; re-dispatched once"
+            fi
           fi
 
           if [ -z "$DISCORD_LOG_WEBHOOK_URL" ]; then
-            echo "::error title=Dispatcher stalled::$summary. No DISCORD_LOG_WEBHOOK_URL secret is configured for an alert."
+            echo "::error title=${alert_title}::$summary. No DISCORD_LOG_WEBHOOK_URL secret is configured for an alert."
             exit 1
           fi
           payload="$(jq -cn --arg content "⏰ ${GITHUB_REPOSITORY} watchdog: ${summary}. ${RUN_URL}" '{content: $content, allowed_mentions: {parse: []}}')"
@@ -64,4 +89,4 @@ jobs:
           printf 'url = "%s"\n' "$DISCORD_LOG_WEBHOOK_URL" \
             | curl -4 -sS -f --max-time 20 --retry 3 --config - \
                 -H 'Content-Type: application/json' -d "$payload" -o /dev/null
-          echo "::warning title=Dispatcher stalled::$summary. Alert sent to the private log channel."
+          echo "::warning title=${alert_title}::$summary. Alert sent to the private log channel."

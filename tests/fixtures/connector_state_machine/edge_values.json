@@ -1,0 +1,7 @@
+{
+  "schema_version": "connector-state-machine-fixtures/1",
+  "price_values": [0, -1, 9007199254740991],
+  "unicode_text": "synthetic-üñí-皮肤-☃",
+  "empty_list": [],
+  "null_value": null
+}
